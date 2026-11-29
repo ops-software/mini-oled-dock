@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 use files_engine::format::{Fmt, LocalTime};
+use files_engine::knownfolders::{KnownFolders, KnownName};
 use files_engine::listing::{Batch, EntryStore, Gen, RawEntry, WidePath};
 use files_engine::model::{FilesTable, IconKey, ViewOpts};
 use files_engine::types::TypeNames;
@@ -77,8 +78,14 @@ fn cell_allocates_nothing_when_warm() {
         ViewOpts::default(),
         now,
     );
-    t.set_icon(IconKey::Folder, 1, Arc::from(vec![1u8; 4]));
+    t.set_icon(IconKey::Class(b"".to_vec().into()), 1, Arc::from(vec![1u8; 4]));
     t.set_icon(IconKey::Class(b"pdf".to_vec().into()), 1, Arc::from(vec![2u8; 4]));
+    // Known folders inside the listed folder: every folder row is matched against them.
+    let known = |n: &str| WidePath::parse(&format!(r"C:\Data\Reports\{n}")).unwrap();
+    t.set_known(Rc::new(KnownFolders::new(
+        vec![(KnownName::Downloads, known("folder-05")), (KnownName::Music, known("Music"))],
+        Some(b'C'),
+    )));
     // Name, Type, Attributes, Status. The date and size formatters still allocate inside (scratch Strings), so they join later.
     let cols = [ColId(0), ColId(2), ColId(5), ColId(6)];
     let mut out = CellOut::default();

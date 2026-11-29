@@ -2,20 +2,21 @@
 //! watch, sort and kept state. TabIds come only from Shared::new_tab, so they are unique in the process.
 
 use oled_trust::frame::files::Location;
-use oled_ui::model::{SelectionMode, SortDir, TableStyle};
+use oled_ui::model::{KeySet, ListModel, ScrollTo, Selection, SelectionMode, SortDir, TableStyle};
 use oled_ui::node::Text;
 use oled_ui::widgets::{TabOut, TabSpec, VirtualTable};
 use oled_ui::{Anchor, CommandId, EventCx, MenuItem, Reply, Screen, UiLang, WidgetId};
 
+use crate::icons;
 use crate::keys::Cmd;
-use crate::listing::{Gen, TabId, WidePath};
+use crate::listing::{FamilySet, Gen, NameFamily, TabId, ViewFilter, WidePath};
 use crate::model::{ColKind, FilesTable};
 use crate::nav::{NavEffect, NavState, Page};
 use crate::tr::{k, t, t_any};
 use crate::view::columns::default_columns;
 use crate::watch::WatchId;
 use crate::window::{self, FilesScreen, Shared};
-use crate::{chrome, live, names};
+use crate::{chrome, live, names, status};
 
 /// The widget id of every tab's table: one table is shown at a time.
 pub const TABLE_ID: WidgetId = WidgetId(100);
@@ -27,6 +28,8 @@ pub struct Tab {
     pub watch: Option<WatchId>,
     pub sort: (ColKind, SortDir),
     pub kept: Option<Kept>,
+    /// The search in the open folder and the families of the Filter menu.
+    pub search: Search,
     /// F2.2's icon-request counter.
     pub icon_gen: Gen,
     /// The Tabs clock when the tab was last the shown one: the least recently active listing is dropped first.
@@ -194,6 +197,19 @@ impl Tabs {
     }
 }
 
+/// The strip's tabs: Tabs::specs with each tab's art, its folder's (a drive root by its kind, a known folder by its
+/// path), from the window's book, on every tab from its creation.
+pub fn specs_of(s: &FilesScreen, lang: UiLang) -> Vec<TabSpec> {
+    let known = s.shared.known.borrow();
+    let drives = s.shared.drives.borrow();
+    let px = s.art.key().small;
+    let mut specs = s.tabs.specs(lang);
+    for (spec, t) in specs.iter_mut().zip(s.tabs.iter()) {
+        spec.icon = Some(s.art.shared(icons::location_art(t.nav.location(), &known, drives.all()), px));
+    }
+    specs
+}
+
 /// A new tab of window `win` at `at`: a fresh TabId, routed to `win` before its first enumeration.
 pub fn new_tab(shared: &Shared, win: u32, at: Location) -> Tab {
     let id = shared.new_tab();
@@ -211,9 +227,150 @@ pub fn tab_with_id(shared: &Shared, win: u32, at: Location, id: TabId) -> Tab {
     let columns = crate::view::details::columns_with_sort(&default_columns(lang), sort.0, sort.1);
     let mut table = FilesTable::new(listing, fmt, shared.types.clone(), opts, shared.services.clock.local_now());
     table.set_lang(lang);
-    let table = VirtualTable::new(TABLE_ID, table, columns, SelectionMode::Multi, TableStyle::FILES);
+    table.set_known(std::rc::Rc::clone(&shared.known.borrow()));
+    let mut table = VirtualTable::new(TABLE_ID, table, columns, SelectionMode::Multi, TableStyle::FILES_LIST);
+    table.set_names_lead(true);
     shared.hub.route(id, win);
-    Tab { id, nav: NavState::new(id, at), table, watch: None, sort, kept: None, icon_gen: Gen(0), used: 0 }
+    Tab {
+        id,
+        nav: NavState::new(id, at),
+        table,
+        watch: None,
+        sort,
+        kept: None,
+        search: Search::default(),
+        icon_gen: Gen(0),
+        used: 0,
+    }
+}
+
+/// How long after the last key the search narrows the list.
+pub const SEARCH_DEBOUNCE_MS: u32 = 120;
+
+/// What narrows a tab's open folder: the text the field holds, the families checked in the Filter menu, and what the
+/// listing was given last. It belongs to one folder and is cleared when the tab goes elsewhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Search {
+    pub text: String,
+    pub families: FamilySet,
+    /// What the listing narrows to now (the text follows it after the debounce).
+    pub applied: ViewFilter,
+    /// The folder the state above belongs to.
+    pub at: Option<Location>,
+    /// Bumped by every change of what the listing is narrowed to, so the counts that depend on it are asked again.
+    pub serial: u64,
+}
+
+impl Search {
+    /// What the state asks the listing for.
+    pub fn wanted(&self) -> ViewFilter {
+        ViewFilter { query: self.text.as_str().into(), families: self.families }
+    }
+
+    /// Whether the listing is narrowed now.
+    pub fn is_on(&self) -> bool {
+        self.applied.is_active()
+    }
+
+    /// The tab is at `at`: when that is not the folder the state belongs to, the state is cleared (true).
+    pub fn follow(&mut self, at: &Location) -> bool {
+        let moved = self.at.as_ref().is_some_and(|a| a != at);
+        if moved {
+            *self = Search { serial: self.serial + 1, ..Search::default() };
+        }
+        self.at = Some(at.clone());
+        moved
+    }
+}
+
+/// The debounce timer of a tab's search.
+fn search_timer(id: TabId) -> oled_ui::TimerId {
+    window::timer(names::TIMER_SEARCH, id)
+}
+
+/// The field's text changed: the list follows 120 ms after the last key.
+pub fn search_typed(s: &mut FilesScreen, cx: &mut EventCx, text: &str) {
+    let id = s.tabs.active().id;
+    s.tabs.active_mut().search.text = text.to_string();
+    cx.set_timer(search_timer(id), SEARCH_DEBOUNCE_MS);
+}
+
+/// The debounce of tab `id` ran out.
+pub fn on_search_timer(s: &mut FilesScreen, cx: &mut EventCx, id: TabId) {
+    apply_search(s, cx, id);
+}
+
+/// Gives the tab's listing what the search and the families ask for now, at once.
+pub fn apply_search(s: &mut FilesScreen, cx: &mut EventCx, id: TabId) {
+    cx.cancel_timer(search_timer(id));
+    let active = s.tabs.active().id == id;
+    let Some(t) = s.tabs.by_id_mut(id) else { return };
+    let want = t.search.wanted();
+    t.search.applied = want.clone();
+    t.search.serial += 1;
+    t.table.model_mut().listing_mut().set_view_filter(want);
+    t.table.model_changed(cx, true);
+    if active {
+        status::selection_changed(s, cx);
+    }
+    cx.relayout();
+}
+
+/// Clears the search text and the families of the active tab.
+pub fn clear_search(s: &mut FilesScreen, cx: &mut EventCx) {
+    let id = s.tabs.active().id;
+    let t = s.tabs.active_mut();
+    t.search.text.clear();
+    t.search.families = FamilySet::default();
+    crate::toolbar::set_search_text(s, cx, "");
+    apply_search(s, cx, id);
+}
+
+/// Clears the search text only (Esc in the field).
+pub fn clear_search_text(s: &mut FilesScreen, cx: &mut EventCx) {
+    let id = s.tabs.active().id;
+    s.tabs.active_mut().search.text.clear();
+    crate::toolbar::set_search_text(s, cx, "");
+    apply_search(s, cx, id);
+}
+
+/// Flips a family of the Filter menu on the active tab.
+pub fn toggle_family(s: &mut FilesScreen, cx: &mut EventCx, f: NameFamily) {
+    let id = s.tabs.active().id;
+    let t = s.tabs.active_mut();
+    t.search.families = t.search.families.toggled(f);
+    apply_search(s, cx, id);
+}
+
+/// Every family back (the menu's Show all).
+pub fn show_all_families(s: &mut FilesScreen, cx: &mut EventCx) {
+    let id = s.tabs.active().id;
+    s.tabs.active_mut().search.families = FamilySet::default();
+    apply_search(s, cx, id);
+}
+
+/// Enter in the search field: the list narrows now and its keyboard focus goes to the first match.
+pub fn search_commit(s: &mut FilesScreen, cx: &mut EventCx, text: &str) {
+    let id = s.tabs.active().id;
+    s.tabs.active_mut().search.text = text.to_string();
+    apply_search(s, cx, id);
+    let t = s.tabs.active_mut();
+    if ListModel::len(t.table.model()) > 0 {
+        let first = ListModel::key(t.table.model(), 0);
+        let mut one = KeySet::new();
+        one.insert(first);
+        t.table.set_selection(cx, Selection::Keys(one));
+        t.table.set_focused(cx, first, ScrollTo::Top);
+        cx.set_focus(oled_ui::NodeId::new(TABLE_ID, 0));
+    }
+}
+
+/// Every tab follows its own folder: a tab that went elsewhere loses its search and families.
+pub fn follow_folders(s: &mut FilesScreen) {
+    for t in s.tabs.iter_mut() {
+        let at = t.nav.location().clone();
+        t.search.follow(&at);
+    }
 }
 
 /// The folder a location lists; Home and the Options page list none and get a placeholder root that is never

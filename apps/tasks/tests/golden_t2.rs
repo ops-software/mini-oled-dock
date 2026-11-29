@@ -157,10 +157,10 @@ fn golden_t2_every_scene_matches() {
     for c in matrix() {
         let h = &mut held(c.lang, c.dpi, c.tokens());
         h.assert_named();
-        assert!(h.screen().header().held(), "{}", c.name());
+        assert!(h.screen().chrome().held(), "{}", c.name());
         golden::check(&root, &diff, &format!("t2_held/{}", c.name()), &h.render());
         let h = &mut release_mid(c.lang, c.dpi, c.tokens());
-        assert!(!h.screen().header().held());
+        assert!(!h.screen().chrome().held());
         assert!(!h.is_idle(), "the release is still moving");
         golden::check(&root, &diff, &format!("t2_release_mid/{}", c.name()), &h.render());
     }

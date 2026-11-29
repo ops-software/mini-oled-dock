@@ -1,0 +1,51 @@
+TabList
+  Tab "documents" [focusable, selected]
+    Button "Close tab"
+  Button "New tab" [focusable]
+Button "Back · Alt+←" [disabled]
+Button "Forward · Alt+→" [disabled]
+Button "Up to made-up · Alt+↑" [focusable]
+SearchInput "Search this folder" [focusable] ""
+Toolbar "Path"
+  Link "C:" [focusable]
+  Button "Subfolders"
+  Link "made-up" [focusable]
+  Button "Subfolders"
+  Link "documents" [focusable]
+  Button "Subfolders"
+  Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [focusable]
+  Button "Copy" [focusable]
+  Button "Paste" [disabled]
+  Button "Rename" [focusable]
+  Button "Delete" [focusable]
+  Button "Sort" [focusable, expandable]
+  Button "View" [focusable, expandable]
+  Button "Filter" [focusable, expandable]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable, checked]
+Tree
+  TreeItem "Home" [focusable] level 1
+  Label "This PC"
+  TreeItem "System (C:)" [focusable, expandable] level 1
+  TreeItem "Data (D:)" [focusable, expandable] level 1
+  Label "Network"
+  TreeItem "Share (Z:)" [focusable, expandable] level 1
+  TreeItem "Network" [focusable] level 1
+  TreeItem "Recycle Bin" [focusable] level 1
+Splitter "Resize panes" [focusable] 17.5%
+Pane "Details pane"
+Button "Open" [focusable]
+Button "Open with" [focusable, expandable]
+ColumnHeader "Name" [focusable]
+ColumnHeader "Date modified" [focusable]
+ColumnHeader "Type" [focusable]
+ColumnHeader "Size" [focusable]
+Table "Name" 1 of 1
+  Row "contract draft for the apartment on the long street 07 with every annex, the signatures of everyone and the notes of the notary, final version after the last review of the board.docx" [focusable, selected] 1 of 1
+Label "384 GB free of 1.81 TB"
+Label "System (C:)"
+Label "1 item"
+Label "1 selected, 47.4 KB"

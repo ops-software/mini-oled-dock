@@ -192,14 +192,14 @@ impl Dispatcher {
     }
 
     /// Changes the hot node: damages the old and the new one and starts the hover fade of flagged nodes (DUR_FAST in,
-    /// DUR_NORMAL out, out-cubic).
+    /// DUR_EXIT out, out-cubic).
     fn set_hot(&mut self, to: Option<NodeId>, env: &Env<'_>) {
         let from = self.state.hot;
         if from == to {
             return;
         }
         self.state.hot = to;
-        for (id, target, dur) in [(from, 0.0, env.tokens.motion.dur_normal), (to, 1.0, env.tokens.motion.dur_fast)] {
+        for (id, target, dur) in [(from, 0.0, env.tokens.motion.dur_exit), (to, 1.0, env.tokens.motion.dur_fast)] {
             // A node that never faded was at its resting value: 1 when it was hot, else 0.
             let first = 1.0 - target;
             let Some(id) = id else { continue };
@@ -383,7 +383,9 @@ impl Dispatcher {
         repeat: bool,
         mods: Mods,
     ) -> Reply {
-        tooltip::on_input(&mut self.tips, TipInput::Key, &mut self.effects);
+        if down {
+            tooltip::on_input(&mut self.tips, TipInput::Key, &mut self.effects);
+        }
         if down && key == Key::F6 && toast::on_f6(&mut self.toasts) {
             self.effects.push(Effect::Redraw);
             return Reply::None;
@@ -593,6 +595,9 @@ impl Dispatcher {
             self.deliver(screen, env, res, clipboard, to, &Event::FocusIn(reason));
         }
         self.effects.push(Effect::FocusChanged(to));
+        // The tip of the focused target comes after the delay while the ring shows; a tip of the previous focus goes.
+        let node = if self.state.focus_visible { to.and_then(|t| self.frame.get(t)).cloned() } else { None };
+        tooltip::on_focus(&mut self.tips, node.as_ref(), env.now_ms, &mut self.effects);
     }
 
     /// One event to the screen with `target`; returns its reply and whether a widget consumed it.
@@ -665,6 +670,7 @@ mod tests {
         click_focuses: Option<u32>,
         arm_timers: bool,
         shift: i32,
+        tips: bool,
     }
 
     impl TestScreen {
@@ -679,6 +685,7 @@ mod tests {
                 click_focuses: None,
                 arm_timers: false,
                 shift: 0,
+                tips: false,
             }
         }
     }
@@ -690,6 +697,9 @@ mod tests {
                 let mut n = Node::new(NodeId::new(WidgetId(i as u32 + 1), 0), *role, r).focus(*focus);
                 if self.fade {
                     n = n.flags(NodeFlags::HOVER_FADE);
+                }
+                if self.tips {
+                    n = n.description(crate::node::Text::from(format!("Tip {i}")));
                 }
                 cx.push(n);
             }
@@ -944,6 +954,63 @@ mod tests {
         h.advance(200);
         assert!(h.is_idle());
         assert_eq!(h.dispatcher().anim.value(fade, 445), Some(0.0));
+    }
+
+    #[test]
+    fn the_hover_fade_out_takes_dur_exit() {
+        let mut s = TestScreen::new();
+        s.fade = true;
+        let mut h = harness(s);
+        let fade = AnimId { node: NodeId::new(WidgetId(1), 0), channel: HOVER_CHANNEL };
+        h.hover(centre(0));
+        h.advance(200);
+        h.input(Input::Leave);
+        h.advance(40);
+        let mid = h.dispatcher().anim.value(fade, 240).unwrap();
+        assert!(mid > 0.0 && mid < 1.0, "half way out at 40 ms: {mid}");
+        h.advance(50);
+        assert_eq!(h.dispatcher().anim.value(fade, 290), Some(0.0), "out after 83 ms");
+    }
+
+    fn shown(h: &mut Harness<TestScreen>) -> Option<NodeId> {
+        tooltip::shown_node(&h.dispatcher().tips)
+    }
+
+    #[test]
+    fn keyboard_focus_shows_the_tip_after_500_ms_and_leaving_hides_it() {
+        let mut s = TestScreen::new();
+        s.tips = true;
+        let mut h = harness(s);
+        h.key("Tab");
+        assert_eq!(h.focused(), Some(NodeId::new(WidgetId(1), 0)));
+        h.advance(499);
+        assert_eq!(shown(&mut h), None, "not before 500 ms");
+        h.advance(1);
+        assert_eq!(shown(&mut h), Some(NodeId::new(WidgetId(1), 0)));
+        h.key("Tab");
+        assert_eq!(shown(&mut h), None, "focus left: the tip went");
+        h.advance(500);
+        assert_eq!(shown(&mut h), Some(NodeId::new(WidgetId(2), 0)), "the next one waited the full delay");
+        h.key("Esc");
+        assert_eq!(shown(&mut h), None, "Esc hides it");
+        h.advance(2000);
+        assert_eq!(shown(&mut h), None, "and it stays away for the same focus");
+    }
+
+    #[test]
+    fn a_pointer_focus_has_no_focus_tip_and_a_press_hides_the_tip() {
+        let mut s = TestScreen::new();
+        s.tips = true;
+        let mut h = harness(s);
+        h.click(centre(0));
+        assert_eq!(h.focused(), Some(NodeId::new(WidgetId(1), 0)));
+        h.advance(2000);
+        assert_eq!(shown(&mut h), None, "the ring is not showing, so no tip follows the focus");
+        h.key("Tab");
+        h.advance(500);
+        assert!(shown(&mut h).is_some());
+        h.click(centre(2));
+        assert_eq!(shown(&mut h), None, "a press hides it");
     }
 
     #[test]

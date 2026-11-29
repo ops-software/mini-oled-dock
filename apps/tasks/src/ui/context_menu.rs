@@ -1,65 +1,27 @@
 //! The context menu of a row or a selection (T3.9): the verb with its description and chord, End now, End process
-//! tree, Open Windows Task Manager; refused items stay in the menu, disabled, with their reason. Nothing asks for a
-//! confirmation: the menu is the protection (SPEC-tasks 5.4.5).
+//! tree, Efficiency mode and Priority, the file's own acts (Open file location, Search online, Properties, Copy
+//! path), Restart Windows Explorer on the shell, Expand and Collapse, Open Windows Task Manager; refused items stay in
+//! the menu, disabled, with their reason. Nothing asks for a confirmation: the menu is the protection (SPEC-tasks
+//! 5.4.5). The facts and the plan are the command band's (band.rs), so both offer the same things for the same reasons.
 
-use oled_sysmon::ProcKey;
-use oled_ui::model::{ListModel, RowKey};
+use oled_ui::model::RowKey;
 use oled_ui::node::Text;
 use oled_ui::verbs::Verb;
-use oled_ui::{Anchor, CommandId, EventCx, MenuItem, PointP, UiLang};
+use oled_ui::{Anchor, CommandId, EventCx, Glyph, MenuItem, PointP, UiLang};
 
 use super::actions::{self, RowVerb};
-use super::commands::{CLOSE_OR_END, END_NOW, END_TREE, OPEN_WINDOWS_TM};
+use super::band::{self, Avail, Plan, RowFacts};
+use super::commands::{
+    CLOSE_OR_END, COLLAPSE_ROW, COPY_PATH, END_NOW, END_ONLY, END_TREE, EXPAND_ROW, GO_DETAILS, OPEN_PATH,
+    OPEN_WINDOWS_TM, PROPERTIES, RESTART_EXPLORER, SEARCH_ONLINE,
+};
 use super::list::SEP;
 use super::order;
-use super::rows::{RowEntry, RowKind};
+use super::pages;
+use super::rows::RowKind;
 use super::screen::TasksScreen;
-use crate::app::access::{self, Refusal};
-use crate::app::exec::KillGuard;
-use crate::model::view::ViewMode;
+use crate::model::view::Page;
 use crate::strings::{k, t};
-
-/// One row the menu acts on, as the menu shows it.
-#[derive(Clone, Debug)]
-struct MenuRow {
-    key: RowKey,
-    kind: RowKind,
-    verb: RowVerb,
-    /// The app's name (a group) or the image name (a process).
-    name: String,
-    members: usize,
-    /// Every member refused: the reason of the first (None for a process that is gone).
-    refused: Option<Option<Text>>,
-}
-
-/// The refusal of a row: Some when every member is refused (the item is disabled), with the reason of the first.
-fn refusal_of(s: &mut TasksScreen, members: &[ProcKey], g: &KillGuard, lang: UiLang) -> Option<Option<Text>> {
-    let mut first: Option<(Refusal, ProcKey)> = None;
-    for m in members {
-        let probe = s.p.actions.probe(*m);
-        let f = access::facts(*m, s.v.procs(), &s.v.frame().paths, &s.deps.system_root, probe);
-        match access::menu_refusal(&f, g) {
-            Some(r) => {
-                first.get_or_insert((r, *m));
-            }
-            None => return None,
-        }
-    }
-    let (r, key) = first?;
-    Some(access::why(r, key, g).map(|why| t(lang, why)))
-}
-
-/// The row's name for the menu: a group's label without its count, a process's image name.
-fn name_of(s: &TasksScreen, r: &RowEntry, label: &str, members: usize) -> String {
-    match r.kind {
-        RowKind::Proc(p) => {
-            let mut n = String::new();
-            s.v.proc_name(p, &mut n);
-            n
-        }
-        _ => label.strip_suffix(&format!(" ({members})")).unwrap_or(label).to_string(),
-    }
-}
 
 /// A process row's title: its image name and its PID.
 fn proc_title(name: &str, pid: u32) -> String {
@@ -78,40 +40,62 @@ fn item(id: CommandId, label: Text, chord: Option<Text>, enabled: bool, note: Op
     MenuItem::Custom { id, label, glyph: None, chord, enabled, checked: None, note, danger: false }
 }
 
-/// The menu of `rows` (one row, or a multi-selection) in `mode`.
-fn items(rows: &[MenuRow], mode: ViewMode, lang: UiLang) -> Vec<MenuItem> {
+/// A row of the file's acts or of the plan: disabled with its reason.
+fn plan_item(id: CommandId, key: oled_sys::i18n::S, glyph: Glyph, a: &Avail, lang: UiLang) -> MenuItem {
+    MenuItem::Custom {
+        id,
+        label: t(lang, key),
+        glyph: Some(glyph),
+        chord: None,
+        enabled: a.enabled,
+        checked: None,
+        note: if a.enabled { None } else { a.why.clone() },
+        danger: false,
+    }
+}
+
+/// The menu of `rows` (one row, or a multi-selection).
+fn items(rows: &[RowFacts], lang: UiLang, page: Page) -> Vec<MenuItem> {
     let subst = |key, args: &[(&str, &str)]| Text::from(oled_sys::i18n::subst(&t(lang, key), args));
+    let p: Plan = band::plan(rows, lang);
     let mut v = Vec::new();
     match rows {
         [] => return v,
         [r] => {
-            let n = r.members.to_string();
-            let title = match r.kind {
-                RowKind::Proc(p) => Text::from(proc_title(&r.name, p.pid)),
+            let n = r.members.len().to_string();
+            // A process is named by its image in the verbs, an app by its name.
+            let name = if r.image.is_empty() { &r.name } else { &r.image };
+            let title = match (r.kind, r.pid) {
+                (RowKind::Proc(_), Some(pid)) => Text::from(proc_title(&r.image, pid)),
                 _ => subst(k::TASKS_MENU_TITLE_GROUP, &[("app", &r.name), ("n", &n)]),
             };
             v.push(MenuItem::Header(title));
-            let enabled = r.refused.is_none();
-            let reason = r.refused.clone().flatten();
+            let enabled = r.end_refused.is_none();
+            let reason = r.end_refused.clone().flatten();
             let (label, hint, desc) = match r.verb {
                 RowVerb::Close => (
-                    subst(k::TASKS_VERB_CLOSE_APP, &[("app", &r.name)]),
+                    subst(k::TASKS_VERB_CLOSE_APP, &[("app", name)]),
                     chord(Verb::Close, lang),
                     Verb::Close.description(lang),
                 ),
                 RowVerb::End => (
-                    subst(k::TASKS_VERB_END_APP, &[("app", &r.name)]),
+                    subst(k::TASKS_VERB_END_APP, &[("app", name)]),
                     chord(Verb::End, lang),
                     Verb::End.description(lang),
                 ),
                 RowVerb::EndTask => (t(lang, k::TASKS_VERB_END_TASK), None, t(lang, k::TASKS_VERB_END_TASK_DESC)),
             };
             v.push(item(CLOSE_OR_END, label, hint, enabled, if enabled { Some(desc) } else { reason.clone() }));
+            // An app that can be closed can also be ended outright, from the menu.
+            if r.verb == RowVerb::Close {
+                let label = subst(k::TASKS_VERB_END_APP, &[("app", name)]);
+                v.push(item(END_ONLY, label, None, enabled, reason.clone()));
+            }
             // Part of Windows: End task is the one way, and the keys do not reach it.
             if r.verb != RowVerb::EndTask {
                 v.push(item(END_NOW, Verb::EndNow.label(lang), chord(Verb::EndNow, lang), enabled, reason.clone()));
             }
-            if matches!(r.kind, RowKind::Proc(_)) && matches!(mode, ViewMode::Tree | ViewMode::List) {
+            if matches!(r.kind, RowKind::Proc(_)) {
                 v.push(item(END_TREE, t(lang, k::TASKS_VERB_END_TREE), None, enabled, reason));
             }
         }
@@ -120,8 +104,8 @@ fn items(rows: &[MenuRow], mode: ViewMode, lang: UiLang) -> Vec<MenuItem> {
             let title = subst(k::TASKS_MENU_TITLE_MANY, &[("n", &n)]);
             v.push(MenuItem::Header(title));
             // Refused rows are skipped by the executor and named in their notes; all refused: disabled.
-            let enabled = many.iter().any(|r| r.refused.is_none());
-            let reason = if enabled { None } else { many.iter().find_map(|r| r.refused.clone().flatten()) };
+            let enabled = many.iter().any(|r| r.end_refused.is_none());
+            let reason = if enabled { None } else { many.iter().find_map(|r| r.end_refused.clone().flatten()) };
             if many.iter().all(|r| r.verb == RowVerb::Close) {
                 let label = subst(k::TASKS_VERB_CLOSE_MANY, &[("n", &n)]);
                 v.push(item(CLOSE_OR_END, label, chord(Verb::Close, lang), enabled, reason.clone()));
@@ -129,6 +113,57 @@ fn items(rows: &[MenuRow], mode: ViewMode, lang: UiLang) -> Vec<MenuItem> {
             let keys = !many.iter().any(|r| r.verb == RowVerb::EndTask);
             let hint = if keys { chord(Verb::EndNow, lang) } else { None };
             v.push(item(END_NOW, subst(k::TASKS_VERB_END_MANY_NOW, &[("n", &n)]), hint, enabled, reason));
+        }
+    }
+    v.push(MenuItem::Separator);
+    v.push(band::efficiency_item(&p, lang));
+    v.push(band::priority_submenu(&p, lang));
+    if rows.len() == 1 {
+        v.push(MenuItem::Separator);
+        v.push(plan_item(OPEN_PATH, k::TASKS_BAND_OPEN_PATH, Glyph::LineFolder, &p.open_path, lang));
+        v.push(plan_item(SEARCH_ONLINE, k::TASKS_BAND_SEARCH_ONLINE, Glyph::LineGlobe, &p.search, lang));
+        v.push(plan_item(PROPERTIES, k::TASKS_BAND_PROPERTIES, Glyph::LineInfo, &p.properties, lang));
+        v.push(plan_item(COPY_PATH, k::TASKS_BAND_COPY_PATH, Glyph::CmdCopy, &p.copy_path, lang));
+        let mut more = Vec::new();
+        if page == Page::Processes && pages::entry(Page::Details).built {
+            more.push(plan_item(
+                GO_DETAILS,
+                k::TASKS_BAND_GO_DETAILS,
+                Glyph::PageDetails,
+                &Avail { enabled: true, why: None },
+                lang,
+            ));
+        }
+        if p.restart {
+            more.push(plan_item(
+                RESTART_EXPLORER,
+                k::TASKS_BAND_RESTART_EXPLORER,
+                Glyph::Restart,
+                &Avail { enabled: true, why: None },
+                lang,
+            ));
+        }
+        if p.expand {
+            more.push(plan_item(
+                EXPAND_ROW,
+                k::TASKS_BAND_EXPAND,
+                Glyph::ChevronDown,
+                &Avail { enabled: true, why: None },
+                lang,
+            ));
+        }
+        if p.collapse {
+            more.push(plan_item(
+                COLLAPSE_ROW,
+                k::TASKS_BAND_COLLAPSE,
+                Glyph::ChevronUp,
+                &Avail { enabled: true, why: None },
+                lang,
+            ));
+        }
+        if !more.is_empty() {
+            v.push(MenuItem::Separator);
+            v.extend(more);
         }
     }
     v.push(MenuItem::Separator);
@@ -148,26 +183,11 @@ pub fn open(cx: &mut EventCx, s: &mut TasksScreen, key: Option<RowKey>, at: Poin
     if !keys.contains(&key) {
         keys = vec![key];
     }
-    let guard = actions::guard_of(&s.p.actions, &s.v, s.deps.install_dir.as_deref());
-    let mut rows: Vec<MenuRow> = Vec::new();
-    for key in keys {
-        let model = s.table.model();
-        let Some(i) = model.row_of(key) else { continue };
-        let Some(r) = model.rows.get(i).cloned() else { continue };
-        let label = model.name(i).to_string();
-        let Some(verb) = actions::row_verb(&s.p.actions, &s.v, &r) else { continue };
-        let members = actions::members_of(&s.p.actions, &r);
-        if members.is_empty() {
-            continue;
-        }
-        let refused = refusal_of(s, &members, &guard, lang);
-        let name = name_of(s, &r, &label, members.len());
-        rows.push(MenuRow { key, kind: r.kind, verb, name, members: members.len(), refused });
-    }
+    let rows = band::gather(s, &keys, lang);
     if rows.is_empty() {
         return;
     }
-    cx.open_menu(items(&rows, s.v.mode(), lang), Anchor::Point(at));
+    cx.open_menu(items(&rows, lang, s.chrome.page()), Anchor::Point(at));
     order::note_menu_open(&mut s.p.order);
     s.p.actions.set_menu(rows.iter().map(|r| r.key).collect());
 }
@@ -180,7 +200,9 @@ mod tests {
     use crate::app::launch::RecordingLauncher;
     use crate::ui::grouped::HostEnv;
     use crate::ui::scene::{self, Scene, SceneProc, SceneWindow};
+    use oled_sysmon::ProcKey;
     use oled_ui::harness::Harness;
+    use oled_ui::model::ListModel;
     use oled_ui::PointL;
     use std::sync::Arc;
 
@@ -197,6 +219,7 @@ mod tests {
             io: vec![0.0],
             threads: 4,
             handles: 100,
+            base_prio: 8,
         }
     }
 
@@ -205,7 +228,7 @@ mod tests {
     fn rig() -> Harness<TasksScreen> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes").join("t3c_actions.json");
         let mut s = Scene::load(&path).unwrap_or_else(|e| panic!("{e}"));
-        s.size = [760, 720];
+        s.size = [760, 760];
         s.procs.push(proc(6000, "dock.exe", "C:\\Apps\\Suite\\dock.exe"));
         s.procs.push(proc(6500, "tasks.exe", "C:\\Apps\\Suite\\tasks.exe"));
         s.windows.push(SceneWindow { pid: 6000, identity: "dock-id".into(), hung: false });
@@ -264,10 +287,15 @@ mod tests {
         for (pid, why) in cases {
             let items = menu_of(&mut h, pid);
             assert_eq!(verb_item(&items), (false, Some(why.to_string())), "pid {pid}");
-            // Every act of the row is disabled with the reason; Open Windows Task Manager stays.
+            // Every act that ends the row is disabled with the reason; Open Windows Task Manager stays.
             for i in &items {
                 if let MenuItem::Custom { id, enabled, .. } = i {
-                    assert_eq!(*enabled, *id == OPEN_WINDOWS_TM, "pid {pid}: {id:?}");
+                    if [CLOSE_OR_END, END_NOW, END_TREE, END_ONLY].contains(id) {
+                        assert!(!*enabled, "pid {pid}: {id:?}");
+                    }
+                    if *id == OPEN_WINDOWS_TM {
+                        assert!(*enabled, "pid {pid}");
+                    }
                 }
             }
             h.key("Esc");

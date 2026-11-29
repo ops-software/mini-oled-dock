@@ -82,11 +82,47 @@ pub struct ToastSpec {
     pub hold_ms: Option<u32>,
 }
 
+/// What a paste of the clipboard's files does: the "Preferred DropEffect" of the program that put them there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DropEffect {
+    /// A copy; also when the program named no effect, or allowed a copy as well as a move.
+    #[default]
+    Copy,
+    /// A move: the files were cut.
+    Move,
+}
+
+/// The files on the clipboard: their paths in the order the program put them there, and the drop effect.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipFiles {
+    pub paths: Vec<std::path::PathBuf>,
+    pub effect: DropEffect,
+}
+
 /// The clipboard as a screen sees it (the system one in a window, FakeClipboard in the Harness).
 pub trait Clipboard {
     fn text(&mut self) -> Option<String>;
     fn set_text(&mut self, s: &str) -> bool;
     fn has_files(&mut self) -> bool;
+    /// The file list on the clipboard (CF_HDROP, from any program) with its drop effect; None when it holds none.
+    fn files(&mut self) -> Option<ClipFiles> {
+        None
+    }
+    /// Puts `paths` on the clipboard as files (CF_HDROP and "Preferred DropEffect"), in place of what it held. False
+    /// when nothing was written: an empty list, or the clipboard held by another program.
+    fn set_files(&mut self, paths: &[std::path::PathBuf], effect: DropEffect) -> bool {
+        let _ = (paths, effect);
+        false
+    }
+    /// The clipboard's sequence number (GetClipboardSequenceNumber): it moves on with every change of its content.
+    fn sequence(&mut self) -> u32 {
+        0
+    }
+    /// Empties the clipboard when its sequence number is still `seq` (nothing was put there since); true when it did.
+    fn clear_if(&mut self, seq: u32) -> bool {
+        let _ = seq;
+        false
+    }
 }
 
 /// What every context of one window reads: scale, tokens, language, the clock and the requested caption.
@@ -646,28 +682,28 @@ mod tests {
 
     fn reference(rc: RECT, radius: i32, width: i32) -> Vec<u32> {
         let mut buf = vec![0u32; (W * H) as usize];
-        Canvas { buf: &mut buf, w: W, h: H, clip: None }.stroke_rr(rc, radius, width, 160);
+        Canvas { buf: &mut buf, w: W, h: H, clip: None }.stroke_rr(rc, radius, width, 255);
         buf
     }
 
     #[test]
-    fn ring_widths() {
-        for (dpi, w) in [(96, 2), (120, 2), (144, 2), (192, 3)] {
+    fn ring_widths_are_two_logical_px() {
+        for (dpi, w) in [(96, 2), (120, 3), (144, 3), (192, 4)] {
             assert_eq!(Scale { dpi }.ring(), crate::tokens::rim_focus_px(dpi));
             assert_eq!(Scale { dpi }.ring(), w);
         }
     }
 
     #[test]
-    fn ring_pixels_match_dock_keys() {
+    fn ring_pixels_are_the_kits_two_px_ring() {
         let t = Tokens::oled();
-        // Z3's geometry: the plate inflated by FOCUS_GAP + width, the radius grown by the same.
+        // The plate inflated by FOCUS_GAP + width, the radius grown by the same; the ring is the accent at full alpha.
         let got = paint(96, true, true, &t, |cx| cx.focus_ring(RectP { l: 10, t: 5, r: 36, b: 31 }, 7, false));
         let want = reference(RECT { left: 6, top: 1, right: 40, bottom: 35 }, 11, 2);
         assert!(got.iter().any(|p| *p != 0));
         assert_eq!(got, want, "96 dpi");
         let got = paint(192, true, true, &t, |cx| cx.focus_ring(RectP { l: 20, t: 10, r: 72, b: 62 }, 14, false));
-        let want = reference(RECT { left: 13, top: 3, right: 79, bottom: 69 }, 21, 3);
+        let want = reference(RECT { left: 12, top: 2, right: 80, bottom: 70 }, 22, 4);
         assert_eq!(got, want, "192 dpi");
     }
 
@@ -683,7 +719,7 @@ mod tests {
     fn a_coloured_ring_has_the_same_shape() {
         let mut t = Tokens::oled();
         let white = paint(96, true, true, &t, |cx| cx.focus_ring(RectP { l: 10, t: 5, r: 36, b: 31 }, 7, false));
-        t.color.rim_focus = Ink { rgb: (0, 255, 255), a: 160 };
+        t.color.rim_focus = Ink { rgb: (0, 255, 255), a: 255 };
         let cyan = paint(96, true, true, &t, |cx| cx.focus_ring(RectP { l: 10, t: 5, r: 36, b: 31 }, 7, false));
         let alpha = |v: &[u32]| v.iter().map(|p| p >> 24).collect::<Vec<_>>();
         assert_eq!(alpha(&white), alpha(&cyan));

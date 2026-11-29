@@ -235,26 +235,26 @@ fn an_ended_row_fades_out_at_the_release_then_goes() {
     r.h.assert_named();
 }
 
-/// The pixels above the table's rows (the toolbar and the header).
-fn above_rows(r: &mut Rig) -> Vec<u32> {
+/// The pixels under the table's rows (the status line, where the held order says so).
+fn status_line(r: &mut Rig) -> Vec<u32> {
     let vp = r.h.screen().table().viewport();
     let img = r.h.render();
-    img.px[..(vp.t as usize * img.w as usize)].to_vec()
+    img.px[(vp.b as usize * img.w as usize)..].to_vec()
 }
 
 #[test]
 fn held_look_only_while_held() {
     let mut r = rig_with(scene_ab(0), oled());
     r.h.advance(100);
-    let calm = above_rows(&mut r);
+    let calm = status_line(&mut r);
     let p = r.row_point(1);
     r.h.hover(p);
-    assert!(r.h.screen().header().held());
-    let held = above_rows(&mut r);
-    assert_ne!(calm, held, "an outlined chevron and the pause glyph");
+    assert!(r.h.screen().chrome().held());
+    let held = status_line(&mut r);
+    assert_ne!(calm, held, "the pause glyph and its words");
     assert!(held.iter().zip(&calm).filter(|(a, b)| a != b).count() > 8);
     r.h.advance(4000);
-    assert!(!r.h.screen().header().held());
-    assert_eq!(above_rows(&mut r), calm, "released: the filled chevron and no pause glyph");
+    assert!(!r.h.screen().chrome().held());
+    assert_eq!(status_line(&mut r), calm, "released: no pause glyph");
     r.h.assert_named();
 }

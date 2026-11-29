@@ -173,6 +173,18 @@ impl Win {
         self.f.pump(&mut self.h, 1);
         self.h.render();
     }
+    /// Shift+Del, then the bar's fresh Enter: a permanent delete as the user confirms it.
+    fn delete_for_good(&mut self) {
+        self.key("Shift+Del");
+        assert!(self.bar().is_asked(), "Shift+Del asks first");
+        self.key("Enter");
+    }
+    /// A repeated Enter (held past the keyboard's repeat delay).
+    fn held_enter(&mut self) {
+        let ev = Event::Key { key: Key::ENTER, down: true, repeat: true, mods: Mods::NONE };
+        self.h.send(Box::new(Op::Event(ev)));
+        self.h.render();
+    }
     /// Del held past the keyboard's repeat delay: a repeated key down.
     fn held_del(&mut self) {
         let ev = Event::Key { key: Key::DELETE, down: true, repeat: true, mods: Mods::NONE };
@@ -308,27 +320,38 @@ fn every_mutation_goes_through_request() {
 
 #[test]
 fn refused_shows_notice_and_sends_nothing() {
-    // Outside the test and live roots the gate refuses: the notice, and nothing reaches the helper.
+    let not_here = "Not available in this alpha: use File Explorer";
     let mut w = window_at(wp(r"C:\made-up\reports"), None);
     w.script(|_| Recyclability::Yes);
     w.select(&["a-notes.txt"]);
-    w.key("Shift+Del");
-    assert!(w.has_label("Changes are off in this preview build"), "{}", w.dump());
+    w.delete_for_good();
     w.key("Del");
     w.pump();
-    assert!(w.calls().is_empty(), "{:?}", w.calls());
-    assert!(w.shared.ops.borrow().rows().is_empty());
-    // The helper refuses: its reason, and the model holds nothing.
+    if files_engine::gate::REAL_DATA_MUTATIONS {
+        // Real data on: the folder's changes reach the helper (here the recorder), the bar's Enter and Del's Recycle.
+        let want = [OpsCall::DeletePermanent(w.refs(&["a-notes.txt"])), OpsCall::Recycle(w.refs(&["a-notes.txt"]))];
+        assert_eq!(w.calls(), want);
+    } else {
+        // Outside the test and live roots the gate refuses: the not-available notice with File Explorer, and
+        // nothing reaches the helper.
+        assert!(w.has_label(not_here), "{}", w.dump());
+        assert!(w.has_button("Open ↗"), "{}", w.dump());
+        assert!(w.calls().is_empty(), "{:?}", w.calls());
+        assert!(w.shared.ops.borrow().rows().is_empty());
+    }
+    // The helper refuses a place it never changes: why, with File Explorer, and the model holds nothing.
     let mut w = in_root("ops_refused_notice");
     w.f.ops.set_fail(Some(OpsError::Refused(Refusal::Root)));
     w.select(&["a-notes.txt"]);
-    w.key("Shift+Del");
-    assert!(w.has_label("Not available in this alpha: use File Explorer"), "{}", w.dump());
+    w.delete_for_good();
+    let place = ops_ui::refusal_text_with(&Refusal::Root, "", 0, UiLang::EN, &Fmt::fixed_en()).to_string();
+    assert!(w.has_label(&place), "{}", w.dump());
+    assert!(w.has_button("Open ↗"), "{}", w.dump());
     assert_eq!(w.calls().len(), 1, "the one call, refused");
     assert!(w.shared.ops.borrow().rows().is_empty());
     // The helper is gone: host_lost with Retry.
     w.f.ops.set_fail(Some(OpsError::Unavailable("gone")));
-    w.key("Shift+Del");
+    w.delete_for_good();
     assert!(w.has_label("The operations helper stopped."), "{}", w.dump());
     assert!(w.has_button("Retry (F5)"), "{}", w.dump());
 }
@@ -337,7 +360,7 @@ fn refused_shows_notice_and_sends_nothing() {
 fn accepted_op_enters_the_model() {
     let mut w = in_root("ops_accepted");
     w.select(&["a-notes.txt", "b-report-final-v2.pdf"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     assert_eq!(w.calls(), [OpsCall::DeletePermanent(w.refs(&["a-notes.txt", "b-report-final-v2.pdf"]))]);
     let m = w.shared.ops.borrow();
     let r = m.row(OpId(1)).expect("the accepted operation");
@@ -358,13 +381,66 @@ fn refusal_texts_by_reason() {
     assert_eq!(text(Refusal::NotEmpty), "Can't undo: notes.txt isn't empty any more");
     assert_eq!(text(Refusal::OutsideTestRoot), "Changes are off in this preview build");
     assert_eq!(text(Refusal::BadName), "A name can't contain \\ / : * ? \" < > |");
-    for r in [Refusal::Root, Refusal::MixedParents, Refusal::TooMany, Refusal::Elevated, Refusal::BadPath] {
+    assert_eq!(text(Refusal::Root), "notes.txt is protected: use File Explorer");
+    assert_eq!(text(Refusal::Elevated), "No rights to change notes.txt: use File Explorer");
+    for r in [Refusal::MixedParents, Refusal::TooMany, Refusal::BadPath] {
         assert_eq!(text(r), "Not available in this alpha: use File Explorer", "{r:?}");
     }
+    // Without a name: the plain forms; both offer File Explorer, which can do it or ask an administrator.
+    let plain = |r: Refusal| ops_ui::refusal_notice(&r, "", 0, en, &fmt);
+    assert_eq!(plain(Refusal::Root).text, "System folders and drive roots are protected: use File Explorer");
+    let n = plain(Refusal::Elevated);
+    assert_eq!(n.text, "No rights for this change: use File Explorer");
+    assert_eq!(n.action.map(|(_, a)| a), Some(NoticeAct::OpenInExplorer));
+    assert_eq!(plain(Refusal::Changed).action, None, "an undo's refusal is its text alone");
     for r in [Refusal::NoItems, Refusal::UnknownOp, Refusal::OpInUse] {
         assert_eq!(text(r), "The operations helper stopped.", "{r:?}");
     }
-    assert_eq!(ops_ui::refusal_text(&Refusal::Root, en), "Not available in this alpha: use File Explorer");
+    assert_eq!(
+        ops_ui::refusal_text(&Refusal::Root, en),
+        "System folders and drive roots are protected: use File Explorer"
+    );
+}
+
+#[test]
+fn a_refused_place_or_right_says_why_with_file_explorer() {
+    let mut w = in_root("ops_refused_why");
+    w.select(&["a-notes.txt"]);
+    w.delete_for_good();
+    w.emit(OpEvt::Refused { op: OpId(1), why: Refusal::Elevated, detail: "a-notes.txt".into() });
+    w.pump();
+    assert!(w.has_label("No rights to change a-notes.txt: use File Explorer"), "{}", w.dump());
+    assert!(w.has_button("Open ↗"), "{}", w.dump());
+    assert!(w.shared.ops.borrow().row(OpId(1)).is_none(), "a refused operation leaves no row");
+    w.select(&["b-report-final-v2.pdf"]);
+    w.delete_for_good();
+    w.emit(OpEvt::Refused { op: OpId(2), why: Refusal::Root, detail: "Windows".into() });
+    w.pump();
+    assert!(w.has_label("Windows is protected: use File Explorer"), "{}", w.dump());
+    assert!(w.has_button("Open ↗"), "{}", w.dump());
+}
+
+#[test]
+fn an_item_the_rights_could_not_change_is_told_once() {
+    let mut w = in_root("ops_rights_failed");
+    w.select(&["projects"]);
+    w.delete_for_good();
+    w.emit(started(1, OpKind::DeletePermanent, 1));
+    let denied = windows::Win32::Foundation::E_ACCESSDENIED.0;
+    for name in ["locked.txt", "locked-too.txt"] {
+        let item = w.path("projects").join(&name.encode_utf16().collect::<Vec<u16>>()).unwrap();
+        w.emit(OpEvt::ItemFailed { op: OpId(1), item, hr: denied });
+    }
+    w.pump();
+    assert!(w.has_label("No rights to change locked.txt: use File Explorer"), "{}", w.dump());
+    assert!(w.has_button("Open ↗"), "{}", w.dump());
+    let r = w.shared.ops.borrow().row(OpId(1)).cloned().expect("the row");
+    assert!(r.rights_noted && r.failed == 2 && r.failures.len() == 2, "{r:?}");
+    // Any other failure says nothing of rights.
+    assert!(ops_ui::rights_hr(denied));
+    assert!(!ops_ui::rights_hr(windows::Win32::Foundation::E_FAIL.0));
+    let in_use = windows::Win32::Foundation::ERROR_SHARING_VIOLATION.to_hresult().0;
+    assert!(!ops_ui::rights_hr(in_use));
 }
 
 // ---- F3.2: Del --------------------------------------------------------------------------------------------------
@@ -525,14 +601,40 @@ fn bar_closes_on_navigation() {
 }
 
 #[test]
-fn shift_del_sends_permanent_at_once() {
+fn shift_del_asks_first_and_only_a_fresh_enter_deletes() {
     let mut w = in_root("ops_shift_del");
     let jobs = w.f.bg.runs().len();
     w.select(&["b-report-final-v2.pdf"]);
     w.key("Shift+Del");
-    assert_eq!(w.calls(), [OpsCall::DeletePermanent(w.refs(&["b-report-final-v2.pdf"]))]);
+    assert!(w.bar().is_open() && w.bar().is_asked(), "the bar asks");
+    assert_eq!(w.bar().permanent(), w.paths(&["b-report-final-v2.pdf"]).as_slice());
+    assert!(w.bar().recyclable().is_empty());
+    assert!(w.has_label("Delete this item permanently? This can't be undone"), "{}", w.dump());
+    assert!(w.calls().is_empty(), "nothing before the Enter: {:?}", w.calls());
     assert_eq!(w.f.bg.runs().len(), jobs, "no classification for a permanent delete");
+    // A held Enter, Shift+Del again and Del never confirm it.
+    w.held_enter();
+    w.key("Shift+Del");
+    w.key("Del");
+    w.held_del();
+    assert!(w.calls().is_empty(), "{:?}", w.calls());
+    assert!(w.bar().is_open());
+    w.key("Enter");
+    assert_eq!(w.calls(), [OpsCall::DeletePermanent(w.refs(&["b-report-final-v2.pdf"]))]);
     assert!(!w.bar().is_open());
+    // Esc sends nothing; two items are counted.
+    w.select(&["a-notes.txt", "b-report-final-v2.pdf"]);
+    w.key("Shift+Del");
+    assert!(w.has_label("Delete these 2 items permanently? This can't be undone"), "{}", w.dump());
+    w.key("Esc");
+    assert!(!w.bar().is_open());
+    assert_eq!(w.calls().len(), 1);
+    // The menu's Delete permanently runs the same command: the bar again.
+    w.select(&["a-notes.txt"]);
+    w.h.send(Box::new(Op::Event(Event::Command(oled_ui::CommandId(files_engine::keys::Cmd::DeletePermanent as u32)))));
+    w.h.render();
+    assert!(w.bar().is_asked(), "the menu's pick asks too");
+    assert_eq!(w.calls().len(), 1);
 }
 
 /// A small deterministic generator for the property test.
@@ -647,14 +749,14 @@ fn intercepted_delete_uses_the_del_flow() {
 fn focus_moves_after_delete() {
     let mut w = in_root("ops_focus_after");
     w.select(&["b-report-final-v2.pdf"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     let removed = |p: WidePath| Change { kind: ChangeKind::Deleted, from: Some(p), to: None };
     w.emit(OpEvt::ItemsDone { op: OpId(1), changes: vec![removed(w.path("b-report-final-v2.pdf"))] });
     w.pump();
     assert_eq!(w.focused_label().as_deref(), Some("c-photos-raw.zip"), "the next row");
     // At the end of the list: the row before.
     w.select(&["d-setup-tool.exe"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     w.emit(OpEvt::ItemsDone { op: OpId(2), changes: vec![removed(w.path("d-setup-tool.exe"))] });
     w.pump();
     assert_eq!(w.focused_label().as_deref(), Some("c-photos-raw.zip"), "the previous row at the end");
@@ -739,7 +841,7 @@ fn chip_hidden_6s_after_finish_and_no_timer_after() {
     let mut w = in_root("ops_chip_hold");
     w.h.advance(1_000);
     w.select(&["a-notes.txt", "b-report-final-v2.pdf"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     w.emit(started(1, OpKind::DeletePermanent, 2));
     w.emit(progress(1, 1, 2));
     w.pump();
@@ -799,7 +901,7 @@ fn progress_aggregates() {
 fn flyout_rows_and_cancel() {
     let mut w = in_root("ops_flyout_cancel");
     w.select(&["a-notes.txt", "b-report-final-v2.pdf"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     w.emit(started(1, OpKind::DeletePermanent, 2));
     w.emit(progress(1, 1, 2));
     w.pump();
@@ -827,7 +929,7 @@ fn flyout_rows_and_cancel() {
 fn failures_stay_until_opened() {
     let mut w = in_root("ops_failures");
     w.select(&["a-notes.txt", "b-report-final-v2.pdf"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     w.emit(started(1, OpKind::DeletePermanent, 2));
     let denied = 0x8007_0005_u32 as i32;
     w.emit(OpEvt::ItemFailed { op: OpId(1), item: w.path("a-notes.txt"), hr: denied });
@@ -896,7 +998,7 @@ fn is_idle_when_nothing_runs() {
 fn host_lost_stops_running_ops_and_keeps_their_items() {
     let mut w = in_root("ops_host_lost");
     w.select(&["a-notes.txt"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     w.emit(started(1, OpKind::DeletePermanent, 1));
     w.pump();
     w.f.ops.emit(OpsEvent::HostLost);
@@ -1075,11 +1177,11 @@ fn resume_goes_through_the_gate() {
     w.pump();
     w.h.send(Box::new(Op::Act(NoticeAct::Rest(OpId(70)))));
     w.h.render();
-    assert!(w.has_label("Changes are off in this preview build"), "{}", w.dump());
+    assert!(w.has_label("Not available in this alpha: use File Explorer"), "{}", w.dump());
     assert!(!w.calls().iter().any(|c| matches!(c, OpsCall::ResumeRest(_))), "{:?}", w.calls());
     // This process's own operation inside the root: its items pass the gate, and the rest is resumed.
     w.select(&["a-notes.txt"]);
-    w.key("Shift+Del");
+    w.delete_for_good();
     w.emit(OpEvt::Pending { of: OpId(1), kind: OpKind::DeletePermanent, done: 0, total: 1, dest: None });
     w.pump();
     assert!(w.has_button("Delete the rest"), "{}", w.dump());

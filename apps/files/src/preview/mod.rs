@@ -1,6 +1,8 @@
 //! Offscreen renders (P3-files-app 2.2, F1a.12): the registry of scenes every group adds to, the golden cells, and
 //! files.exe --preview, which renders them through the kit Harness over fakes::Fakes (no window, no mutex, no host).
 
+pub mod command_bar;
+pub mod details_pane;
 pub mod f1a;
 pub mod f1b;
 pub mod f2_menu;
@@ -13,6 +15,10 @@ pub mod f4_path;
 pub mod f4_side;
 pub mod f4_tabs;
 pub mod fixtures;
+pub mod icons;
+pub mod paste;
+pub mod places;
+pub mod search;
 
 use std::path::Path;
 
@@ -58,6 +64,12 @@ pub fn scenes() -> Vec<Scene> {
         f4_path::scenes,
         f4_side::scenes,
         f4_inst::scenes,
+        icons::scenes,
+        command_bar::scenes,
+        places::scenes,
+        search::scenes,
+        details_pane::scenes,
+        paste::scenes,
     ] {
         all.extend(part());
     }

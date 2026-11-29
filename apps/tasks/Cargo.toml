@@ -1,6 +1,6 @@
 [package]
 name = "tasks"
-version = "1.8.1"
+version = "1.9.0"
 edition = "2021"
 rust-version = "1.87"
 description = "The tasks app of the suite: every process grouped as the dock names it, safe to close and end."
@@ -36,6 +36,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # The features of this package only: the dock's release build selects the root package alone, so none reaches dock.exe.
 windows = { workspace = true, features = [
+    "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -45,6 +46,7 @@ windows = { workspace = true, features = [
     "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
@@ -53,9 +55,11 @@ windows = { workspace = true, features = [
     "Win32_System_Services",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

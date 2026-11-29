@@ -7,17 +7,9 @@ use oled_trust::frame::files::{InstanceCmd, Location};
 use oled_ui::host::{EventLoop, LoopCx, WindowRef};
 use oled_ui::theme::ThemeSpec;
 use oled_ui::{PointP, Screen, UiLang};
-use windows::core::PWSTR;
 use windows::Win32::Foundation::FILETIME;
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
-    FOLDERID_Videos, SHGetKnownFolderPath, SHGetStockIconInfo, KF_FLAG_DEFAULT, SHGSI_ICON, SHSTOCKICONINFO,
-    SIID_FOLDER,
-};
-use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
 use crate::bg::Lane;
 use crate::cli::{self, Cli};
@@ -25,7 +17,7 @@ use crate::format::Fmt;
 use crate::hub::Hub;
 use crate::instance::{self, Elevation, ForwardError, InstanceNames, Ipc, MutexState};
 use crate::listing::{Batch, CancelToken, EnumJob, Gen, WidePath};
-use crate::msg::{JobDone, KnownName, Msg};
+use crate::msg::{JobDone, Msg};
 use crate::services::{self, Services};
 use crate::session::{Session, SessionStore};
 use crate::types::TypeNames;
@@ -237,8 +229,7 @@ impl Real {
 
     fn start_jobs(&mut self) {
         let Some(services) = &self.services else { return };
-        services.bg.run(0, Lane::Local, Box::new(|| Some(JobDone::StockFolderIcon(stock_folder_icon()))));
-        services.bg.run(0, Lane::Local, Box::new(|| Some(JobDone::KnownFolders(known_folders()))));
+        services.bg.run(0, Lane::Local, Box::new(|| Some(JobDone::KnownFolders(crate::knownfolders::read()))));
     }
 
     fn config(&mut self) -> Flow {
@@ -515,43 +506,4 @@ fn process_start() -> Instant {
     let ticks = |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
     let since = ticks(&at).saturating_sub(ticks(&created)).min(10 * 10_000_000);
     now.checked_sub(Duration::from_nanos(since * 100)).unwrap_or(now)
-}
-
-/// Shell32's own stock folder icon (no extension, no host round trip): (side px, premultiplied BGRA bytes).
-fn stock_folder_icon() -> Option<(u16, Arc<[u8]>)> {
-    let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
-    // SAFETY: `info` has cbSize set and lives for the call.
-    unsafe { SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, &mut info) }.ok()?;
-    let bgra = crate::decor::gdi::hicon_to_bgra(info.hIcon);
-    // SAFETY: the icon was made for us by the call above and is not used after this line.
-    let _ = unsafe { DestroyIcon(info.hIcon) };
-    let b = bgra?;
-    let side = u16::try_from(b.w).ok().filter(|s| *s > 0 && b.w == b.h)?;
-    Some((side, Arc::from(crate::decor::gdi::to_bytes(&b))))
-}
-
-/// The seven known folders KnownName names, the ones that exist.
-fn known_folders() -> Vec<(KnownName, WidePath)> {
-    let ids = [
-        (KnownName::Desktop, &FOLDERID_Desktop),
-        (KnownName::Downloads, &FOLDERID_Downloads),
-        (KnownName::Documents, &FOLDERID_Documents),
-        (KnownName::Pictures, &FOLDERID_Pictures),
-        (KnownName::Music, &FOLDERID_Music),
-        (KnownName::Videos, &FOLDERID_Videos),
-        (KnownName::Profile, &FOLDERID_Profile),
-    ];
-    let mut out = Vec::new();
-    for (name, id) in ids {
-        // SAFETY: a known folder id and default flags; the returned string is freed below.
-        let Ok(p): Result<PWSTR, _> = (unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }) else { continue };
-        // SAFETY: `p` is the NUL-terminated string returned by the call above, read once.
-        let units: Vec<u16> = unsafe { p.as_wide() }.to_vec();
-        // SAFETY: allocated with CoTaskMemAlloc by SHGetKnownFolderPath; not used afterwards.
-        unsafe { CoTaskMemFree(Some(p.0 as *const std::ffi::c_void)) };
-        if let Ok(path) = WidePath::new(&units) {
-            out.push((name, path));
-        }
-    }
-    out
 }

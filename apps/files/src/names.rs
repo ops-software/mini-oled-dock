@@ -46,3 +46,5 @@ pub const TIMER_CHIP: u8 = 6;
 pub const TIMER_LINGER: u8 = 7;
 pub const TIMER_PRESPAWN: u8 = 8;
 pub const TIMER_NOTICE: u8 = 9;
+/// The search field's debounce.
+pub const TIMER_SEARCH: u8 = 10;

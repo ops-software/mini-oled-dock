@@ -1,0 +1,21 @@
+Button "Collapse to icons  Ctrl+B" [focusable]
+Tree
+  TreeItem "Processes" [focusable] level 1
+  TreeItem "Performance" [focusable] level 1
+  TreeItem "Details" [focusable, selected] level 1
+  TreeItem "Settings" [focusable] level 1
+SearchInput "Search processes" [focusable] "zz"
+  Button "Clear"
+Label "Details"
+Toolbar "Commands for the selection"
+ColumnHeader "Name" [focusable]
+ColumnHeader "PID" [focusable]
+ColumnHeader "Status" [focusable]
+ColumnHeader "User" [focusable]
+ColumnHeader "CPU" [focusable]
+ColumnHeader "Memory" [focusable]
+ColumnHeader "Image" [focusable]
+Table "Name" [focusable] 0 of 0
+Button "Clear search" [focusable]
+Button "Pause" [focusable]
+Status "14 processes · 411 threads · Refreshing every 1 s"

@@ -14,7 +14,7 @@ pub const ROWS: usize = 100_000;
 pub fn page(lang: UiLang) -> Option<Page> {
     let mut demo = Demo::synthetic(ROWS);
     demo.ext_spans = true;
-    let mut t = VirtualTable::new(WidgetId(1), demo, columns(lang), SelectionMode::Multi, TableStyle::FILES);
+    let mut t = VirtualTable::new(WidgetId(1), demo, columns(lang), SelectionMode::Multi, TableStyle::FILES_LIST);
     t.set_label(s(lang, "A hundred thousand files", "Centomila file"));
     let screen = Tables::new(vec![((16, 16, 688, 408), t)]);
     Some(Page { name: "table100k", size: SizeL { w: 720, h: 440 }, states: 1, screen: Box::new(screen) })

@@ -21,10 +21,7 @@ TabList
 Button "Back · Alt+←" [disabled]
 Button "Forward · Alt+→" [disabled]
 Button "Up to made-up · Alt+↑" [focusable]
-Button "New" [focusable]
-Button "Sort" [focusable]
-Button "View" [focusable]
-Button "More" [focusable]
+SearchInput "Search this folder" [focusable] ""
 Toolbar "Path"
   Link "C:" [focusable]
   Button "Subfolders"
@@ -33,15 +30,27 @@ Toolbar "Path"
   Link "documents" [focusable]
   Button "Subfolders"
   Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [disabled]
+  Button "Copy" [disabled]
+  Button "Paste" [disabled]
+  Button "Rename" [disabled]
+  Button "Delete" [disabled]
+  Button "Sort" [focusable, expandable]
+  Button "View" [focusable, expandable]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable]
 Tree
+  TreeItem "Home" [focusable] level 1
   Label "This PC"
-  TreeItem "System (C:)" [focusable, selected, expandable] level 1
+  TreeItem "System (C:)" [focusable, expandable] level 1
   TreeItem "Data (D:)" [focusable, expandable] level 1
   Label "Network"
   TreeItem "Share (Z:)" [focusable, expandable] level 1
-  TreeItem "Network ↗" [focusable] level 1
-  TreeItem "Recycle Bin ↗" [focusable] level 1
-Splitter "Resize panes" [focusable] 22.222221%
+  TreeItem "Network" [focusable] level 1
+  TreeItem "Recycle Bin" [focusable] level 1
+Splitter "Resize panes" [focusable] 24.88889%
 ColumnHeader "Name" [focusable]
 ColumnHeader "Date modified" [focusable]
 ColumnHeader "Type" [focusable]
@@ -56,4 +65,6 @@ Table "Name" 1 of 9
   Row "report-final-v2.pdf" [focusable] 7 of 9
   Row "report-final-v3.pdf" [focusable] 8 of 9
   Row "setup-tool-1.4.2.exe" [focusable] 9 of 9
+Label "384 GB free of 1.81 TB"
+Label "System (C:)"
 Label "9 items"

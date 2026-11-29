@@ -582,7 +582,7 @@ fn access_denied_after_a_hit_shows_no_rows_of_the_folder_the_tab_left() {
     assert!(w.labels().is_empty(), "the failed folder's empty listing is on show: {:?}", w.labels());
     assert_eq!(w.fs().hit_state(tab), None);
     assert!(
-        dump(&w).contains("denied") || dump(&w).contains("Denied") || dump(&w).contains("permission"),
+        dump(&w).contains("denied") || dump(&w).contains("Denied") || dump(&w).contains("have access"),
         "{}",
         dump(&w)
     );

@@ -427,6 +427,172 @@ fn verdict_of(rule: Rule, st: &VerdictState, now: u64) -> Option<Verdict> {
     })
 }
 
+// ---- the resource strip's verdict: three rules, the first that matches wins
+
+/// Memory in use at or above this share is "almost full".
+pub const STRIP_MEMORY_PCT: u8 = 90;
+/// The CPU of an app is averaged over this long before the busiest is named.
+pub const BUSIEST_WINDOW_MS: u64 = 5000;
+
+/// An app that does not respond: its name, a process of it (what the row is found by) and how long it has not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HungApp {
+    pub name: String,
+    pub pid: u32,
+    pub secs: u64,
+}
+
+/// The busiest app: its name, a process of it and its average share of the whole processor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Busiest {
+    pub name: String,
+    pub pid: u32,
+    pub cpu: f32,
+}
+
+/// What the strip says about the machine.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StripVerdict {
+    /// One app or more that do not respond, the one that has not for longest first.
+    Hung(Vec<HungApp>),
+    /// Memory in use, in percent, at or above the limit.
+    MemoryFull(u8),
+    /// Nothing is wrong; the busiest app when one is measured.
+    Calm(Option<Busiest>),
+}
+
+/// The strip's verdict: an app that does not respond, then memory nearly full, then all normal.
+pub fn strip_verdict(mut hung: Vec<HungApp>, mem_pct: Option<u8>, busiest: Option<Busiest>) -> StripVerdict {
+    if !hung.is_empty() {
+        hung.sort_by(|a, b| b.secs.cmp(&a.secs).then_with(|| a.name.cmp(&b.name)));
+        return StripVerdict::Hung(hung);
+    }
+    match mem_pct {
+        Some(p) if p >= STRIP_MEMORY_PCT => StripVerdict::MemoryFull(p),
+        _ => StripVerdict::Calm(busiest),
+    }
+}
+
+/// The mean of a value over a sliding window of time, per key. A key that is not pushed in a round is forgotten.
+#[derive(Debug, Default)]
+pub struct Averager {
+    window_ms: u64,
+    series: HashMap<u64, std::collections::VecDeque<(u64, f32)>>,
+}
+
+impl Averager {
+    pub fn new(window_ms: u64) -> Averager {
+        Averager { window_ms, series: HashMap::new() }
+    }
+
+    /// A value of `key` at `t_ms`; values older than the window are dropped.
+    pub fn push(&mut self, key: u64, t_ms: u64, v: f32) {
+        let q = self.series.entry(key).or_default();
+        q.push_back((t_ms, if v.is_finite() { v } else { 0.0 }));
+        while q.front().is_some_and(|f| t_ms.saturating_sub(f.0) > self.window_ms) {
+            q.pop_front();
+        }
+    }
+
+    /// The end of a round at `t_ms`: the keys that were not pushed in it go.
+    pub fn end_round(&mut self, t_ms: u64) {
+        self.series.retain(|_, q| q.back().is_some_and(|b| b.0 == t_ms));
+    }
+
+    /// The mean of the window; None for a key that has no value.
+    pub fn mean(&self, key: u64) -> Option<f32> {
+        let q = self.series.get(&key)?;
+        (!q.is_empty()).then(|| q.iter().map(|v| v.1).sum::<f32>() / q.len() as f32)
+    }
+}
+
+/// When each hung app was first seen hung: apps that answer again are forgotten, new ones are noted at `now_ms`.
+pub fn note_hung(since: &mut Vec<(u64, u64)>, hung_keys: &[u64], now_ms: u64) {
+    since.retain(|(k, _)| hung_keys.contains(k));
+    for k in hung_keys {
+        if !since.iter().any(|(s, _)| s == k) {
+            since.push((*k, now_ms));
+        }
+    }
+}
+
+#[cfg(test)]
+mod strip_tests {
+    use super::*;
+
+    fn hung(name: &str, secs: u64) -> HungApp {
+        HungApp { name: name.into(), pid: 10, secs }
+    }
+    fn busy(name: &str) -> Busiest {
+        Busiest { name: name.into(), pid: 7, cpu: 18.2 }
+    }
+
+    #[test]
+    fn a_hung_app_beats_full_memory_and_calm() {
+        let v = strip_verdict(vec![hung("Quill", 42)], Some(97), Some(busy("Prism")));
+        assert_eq!(v, StripVerdict::Hung(vec![hung("Quill", 42)]));
+    }
+
+    #[test]
+    fn full_memory_beats_calm_at_ninety_and_not_below() {
+        assert_eq!(strip_verdict(vec![], Some(90), None), StripVerdict::MemoryFull(90));
+        assert_eq!(strip_verdict(vec![], Some(93), Some(busy("Prism"))), StripVerdict::MemoryFull(93));
+        assert_eq!(strip_verdict(vec![], Some(89), None), StripVerdict::Calm(None));
+        assert_eq!(strip_verdict(vec![], None, Some(busy("Prism"))), StripVerdict::Calm(Some(busy("Prism"))));
+    }
+
+    #[test]
+    fn hung_apps_come_longest_first() {
+        let v = strip_verdict(vec![hung("Orbit", 5), hung("Quill", 42), hung("Ash", 5)], None, None);
+        let StripVerdict::Hung(list) = v else { panic!("hung") };
+        let names: Vec<&str> = list.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["Quill", "Ash", "Orbit"]);
+    }
+
+    #[test]
+    fn the_average_covers_the_window_only() {
+        let mut a = Averager::new(BUSIEST_WINDOW_MS);
+        for (t, v) in [(0, 90.0), (1000, 10.0), (2000, 10.0), (7000, 10.0)] {
+            a.push(1, t, v);
+        }
+        // The 90 and the first 10 are older than 5 s at t = 7000.
+        assert_eq!(a.mean(1), Some(10.0));
+        a.push(2, 7000, 30.0);
+        assert_eq!(a.mean(2), Some(30.0));
+        assert_eq!(a.mean(3), None);
+    }
+
+    #[test]
+    fn a_key_that_is_not_pushed_is_forgotten() {
+        let mut a = Averager::new(BUSIEST_WINDOW_MS);
+        a.push(1, 1000, 5.0);
+        a.push(2, 1000, 6.0);
+        a.end_round(1000);
+        a.push(1, 2000, 7.0);
+        a.end_round(2000);
+        assert_eq!(a.mean(2), None, "gone");
+        assert_eq!(a.mean(1), Some(6.0));
+    }
+
+    #[test]
+    fn a_non_finite_sample_counts_as_zero() {
+        let mut a = Averager::new(BUSIEST_WINDOW_MS);
+        a.push(1, 0, f32::NAN);
+        a.push(1, 1000, 10.0);
+        assert_eq!(a.mean(1), Some(5.0));
+    }
+
+    #[test]
+    fn hung_since_keeps_the_first_sight_and_forgets_the_answered() {
+        let mut since = Vec::new();
+        note_hung(&mut since, &[1, 2], 1000);
+        note_hung(&mut since, &[1, 3], 5000);
+        assert_eq!(since, vec![(1, 1000), (3, 5000)]);
+        note_hung(&mut since, &[], 6000);
+        assert!(since.is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

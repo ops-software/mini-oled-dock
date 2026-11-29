@@ -1,13 +1,16 @@
-//! Checks every item and name passes before an operation is queued (OP2), and again by the runner before each chunk
+//! Checks every item and name passes before an operation is queued, and again by the runner before each chunk
 //! reaches IFileOperation. Pure.
 //!
-//! - check_item: a volume root or a share root is refused (Root) for Recycle, DeletePermanent, Move and Rename (open
-//!   point 10); in a debug build started with FILES_TEST_ROOT, every item and destination outside those roots is
-//!   refused (OutsideTestRoot, rule D3).
+//! - check_item: a volume root or a share root is refused (Root) for Recycle, DeletePermanent, Move and Rename; so is
+//!   every place this host never changes (places.rs: the Windows folder, the program folders, the names Windows keeps
+//!   at a volume's root, the kept folders), whatever the build switches say; in a debug build started with
+//!   FILES_TEST_ROOT, every item and destination outside those roots is refused (OutsideTestRoot).
 //! - check_name: the one name of a Rename or NewFolder.
 //! - same_parent: a Recycle or DeletePermanent selection comes from one folder.
 
 use oled_trust::frame::files::{ItemRef, OpKind, Refusal, WidePath, MAX_NAME_UNITS};
+
+use super::places::Places;
 
 /// The test roots: FILES_TEST_ROOT=<root>[;<root>...] in a debug build. None (no fence) when the variable is unset or
 /// in a release build; a set variable with a part that is not an absolute path fences everything out (Some(empty)).
@@ -70,12 +73,13 @@ pub fn within(p: &WidePath, root: &WidePath) -> bool {
     p.len() == r.len() || r.last() == Some(&u16::from(b'\\')) || p.get(r.len()) == Some(&u16::from(b'\\'))
 }
 
-/// An item (or destination) of an operation of `kind`.
-pub fn check_item(p: &WidePath, kind: OpKind, roots: Option<&[WidePath]>) -> Result<(), Refusal> {
+/// An item (or destination) of an operation of `kind`: the volume's root, then the places, then the test roots.
+pub fn check_item(p: &WidePath, kind: OpKind, roots: Option<&[WidePath]>, places: &Places) -> Result<(), Refusal> {
     let destructive = matches!(kind, OpKind::Recycle | OpKind::DeletePermanent | OpKind::Move | OpKind::Rename);
     if destructive && p.is_root() {
         return Err(Refusal::Root);
     }
+    places.check(p, kind)?;
     if let Some(roots) = roots {
         if !roots.iter().any(|r| within(p, r)) {
             return Err(Refusal::OutsideTestRoot);
@@ -142,21 +146,29 @@ mod tests {
         WidePath::parse(s).unwrap()
     }
 
+    fn none() -> Places {
+        Places::default()
+    }
+
     const DESTRUCTIVE: [OpKind; 4] = [OpKind::Recycle, OpKind::DeletePermanent, OpKind::Move, OpKind::Rename];
 
     #[test]
     fn roots_are_refused_for_destructive_kinds() {
         for root in ["C:\\", "\\\\srv\\share", "D:\\"] {
             for kind in DESTRUCTIVE {
-                assert_eq!(check_item(&p(root), kind, None), Err(Refusal::Root), "{root} {kind:?}");
+                assert_eq!(check_item(&p(root), kind, None, &none()), Err(Refusal::Root), "{root} {kind:?}");
             }
             for kind in [OpKind::Copy, OpKind::NewFolder] {
-                assert_eq!(check_item(&p(root), kind, None), Ok(()), "a root may be copied from or into: {root}");
+                assert_eq!(
+                    check_item(&p(root), kind, None, &none()),
+                    Ok(()),
+                    "a root may be copied from or into: {root}"
+                );
             }
         }
         for kind in DESTRUCTIVE {
-            assert_eq!(check_item(&p("C:\\a"), kind, None), Ok(()));
-            assert_eq!(check_item(&p("\\\\srv\\share\\a"), kind, None), Ok(()));
+            assert_eq!(check_item(&p("C:\\a"), kind, None, &none()), Ok(()));
+            assert_eq!(check_item(&p("\\\\srv\\share\\a"), kind, None, &none()), Ok(()));
         }
     }
 
@@ -164,15 +176,27 @@ mod tests {
     fn test_roots_fence_everything_else() {
         let roots = [p("C:\\T\\mod-files-test-1-0"), p("C:\\T\\mod-files-test-1-1")];
         let r = Some(&roots[..]);
-        assert_eq!(check_item(&p("C:\\T\\mod-files-test-1-0\\a.txt"), OpKind::DeletePermanent, r), Ok(()));
-        assert_eq!(check_item(&p("c:\\t\\MOD-FILES-TEST-1-1\\x\\y"), OpKind::Move, r), Ok(()), "case-insensitive");
-        assert_eq!(check_item(&p("C:\\T\\mod-files-test-1-0"), OpKind::Copy, r), Ok(()), "the root itself");
+        assert_eq!(check_item(&p("C:\\T\\mod-files-test-1-0\\a.txt"), OpKind::DeletePermanent, r, &none()), Ok(()));
+        assert_eq!(
+            check_item(&p("c:\\t\\MOD-FILES-TEST-1-1\\x\\y"), OpKind::Move, r, &none()),
+            Ok(()),
+            "case-insensitive"
+        );
+        assert_eq!(check_item(&p("C:\\T\\mod-files-test-1-0"), OpKind::Copy, r, &none()), Ok(()), "the root itself");
         for out in ["C:\\T\\mod-files-test-1-00\\a", "C:\\T\\a", "C:\\T\\mod-files-test-1", "D:\\x"] {
-            assert_eq!(check_item(&p(out), OpKind::DeletePermanent, r), Err(Refusal::OutsideTestRoot), "{out}");
-            assert_eq!(check_item(&p(out), OpKind::Copy, r), Err(Refusal::OutsideTestRoot), "{out}");
+            assert_eq!(
+                check_item(&p(out), OpKind::DeletePermanent, r, &none()),
+                Err(Refusal::OutsideTestRoot),
+                "{out}"
+            );
+            assert_eq!(check_item(&p(out), OpKind::Copy, r, &none()), Err(Refusal::OutsideTestRoot), "{out}");
         }
-        assert_eq!(check_item(&p("C:\\x"), OpKind::Copy, Some(&[])), Err(Refusal::OutsideTestRoot), "empty fence");
-        assert_eq!(check_item(&p("C:\\"), OpKind::Recycle, r), Err(Refusal::Root), "Root is checked first");
+        assert_eq!(
+            check_item(&p("C:\\x"), OpKind::Copy, Some(&[]), &none()),
+            Err(Refusal::OutsideTestRoot),
+            "empty fence"
+        );
+        assert_eq!(check_item(&p("C:\\"), OpKind::Recycle, r, &none()), Err(Refusal::Root), "Root is checked first");
         assert!(within(&p("C:\\a\\b"), &p("C:\\")), "a drive root holds everything on it");
     }
 

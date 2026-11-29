@@ -3,8 +3,10 @@
 //! The elevated dock keeps one shortcut per installed, switched-on component in the all-users Programs folder, each
 //! with its AppUserModelID, so the taskbar and the Start menu group the app's windows under it. The shortcuts are the
 //! only thing written here: every one is journaled (Kind::Install, FileCreated with the digest of the bytes) in the
-//! machine journal before it is written, so the suite's uninstall can undo it. Display names come from the kit's
-//! string table; this file holds none.
+//! machine journal before it is written, so the suite's uninstall can undo it, and a link the sync removes has its entry
+//! closed (Record::Undone) once it is gone, so no open entry names a missing file. Display names come from the kit's
+//! string table; this file holds none. Their language is the config's, never the process's UI state
+//! (`italian_names`): the install and the running dock name a link alike.
 //!
 //! The decision (what is wanted, what is ours, what to create or remove) is pure and runs over `LinkOs`, so the
 //! tests use a fake. `RealLinks` is the COM and file side.
@@ -112,6 +114,9 @@ pub(crate) trait LinkOs {
     /// Creates the file; Ok(false) when something already stands at the path (left alone, nothing written).
     fn write(&mut self, path: &Path, bytes: &[u8]) -> Result<bool, String>;
     fn remove(&mut self, path: &Path) -> Result<(), String>;
+    /// Records that the link at `path`, ours, was removed: closes the open entries that created it
+    /// (`record_removal`). Called only after `remove` succeeded.
+    fn forget(&mut self, path: &Path) -> Result<(), String>;
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -130,9 +135,9 @@ fn is_ours(f: &Found, install_dir: &Path) -> bool {
 }
 
 /// Brings `start_dir` in line with `want`: removes our shortcuts that are not wanted (a switched-off component, a
-/// language change), creates the missing ones (journaled first) and leaves everything else alone, including a
-/// shortcut of someone else that has a wanted name. Returns how many files it created or removed; the first error
-/// is returned after every step has been tried.
+/// language change; each removal then journaled), creates the missing ones (journaled first) and leaves everything
+/// else alone, including a shortcut of someone else that has a wanted name. Returns how many files it created or
+/// removed; the first error is returned after every step has been tried.
 pub(crate) fn sync_with(
     os: &mut dyn LinkOs,
     start_dir: &Path,
@@ -145,7 +150,13 @@ pub(crate) fn sync_with(
     for f in &found {
         if is_ours(f, install_dir) && !want.iter().any(|(p, _)| same_path(p, &f.path)) {
             match os.remove(&f.path) {
-                Ok(()) => changed += 1,
+                Ok(()) => {
+                    changed += 1;
+                    // The file is gone: its entry is closed. A failure leaves it open, and an undo finds it gone.
+                    if let Err(e) = os.forget(&f.path) {
+                        first_err = first_err.or(Some(e));
+                    }
+                }
                 Err(e) => first_err = first_err.or(Some(e)),
             }
         }
@@ -185,12 +196,7 @@ pub fn sync(c: &crate::config::Config, install_dir: &Path) -> Result<u32, String
     let Some(start_dir) = crate::shell_thread::known_folder(&windows::Win32::UI::Shell::FOLDERID_CommonPrograms) else {
         return Err("entry points: no all-users Programs folder".into());
     };
-    let lang = match c.language {
-        crate::config::Language::Auto => oled_sys::i18n::Lang::Auto,
-        crate::config::Language::En => oled_sys::i18n::Lang::En,
-        crate::config::Language::It => oled_sys::i18n::Lang::It,
-    };
-    let italian = oled_ui::strings::UiLang::from_lang(lang).italian;
+    let italian = italian_names(c.language, windows_ui_italian);
     let want = wanted(c, &installed_in(install_dir), &start_dir, install_dir, italian);
     let mut os = RealLinks::new(install_dir);
     let r = sync_with(&mut os, &start_dir, install_dir, &want);
@@ -200,6 +206,26 @@ pub fn sync(c: &crate::config::Config, install_dir: &Path) -> Result<u32, String
         Err(_) => crate::log!("entry points: not all could be brought in line"),
     }
     r
+}
+
+/// Whether the links are named in Italian for the config's language: En and It as they are, Auto by the Windows
+/// display language read now (`windows_italian`), the rule `oled_sys::i18n::apply` follows. Never the process's UI
+/// state: only a process that applied its config has one (the running dock); an install reads config.json without
+/// applying it, so it named the links in English and the dock's next sync renamed them.
+fn italian_names(lang: crate::config::Language, windows_italian: fn() -> bool) -> bool {
+    match lang {
+        crate::config::Language::En => false,
+        crate::config::Language::It => true,
+        crate::config::Language::Auto => windows_italian(),
+    }
+}
+
+/// The Windows display language is Italian: PRIMARYLANGID of the user's UI language is LANG_ITALIAN, as
+/// `oled_sys::i18n` reads it for Auto.
+fn windows_ui_italian() -> bool {
+    // SAFETY: no arguments, no preconditions; returns a LANGID.
+    let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    id & 0x3ff == 0x10
 }
 
 type Triple = (bool, bool, crate::config::Language);
@@ -253,10 +279,13 @@ use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 const PKEY_AUMID: PROPERTYKEY =
     PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
 
+/// The machine journal under its lock, with the run this sync records in.
+type OpenJournal = (oled_trust::journal::Journal, oled_sys::journal_os::FileSink, oled_trust::journal::RunId);
+
 struct RealLinks {
     install_dir: PathBuf,
-    /// The machine journal, opened when the first link is recorded.
-    journal: Option<(oled_trust::journal::Journal, oled_sys::journal_os::FileSink, oled_trust::journal::RunId)>,
+    /// The machine journal, opened when the first link is recorded or removed.
+    journal: Option<OpenJournal>,
     com: bool,
 }
 
@@ -266,6 +295,20 @@ impl RealLinks {
         // set on this thread (RPC_E_CHANGED_MODE) is used as it is and not balanced.
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
         RealLinks { install_dir: install_dir.to_path_buf(), journal: None, com }
+    }
+
+    /// The machine journal under its lock, opened at the first record or removal and kept until `finish`.
+    fn journal(&mut self) -> Result<&mut OpenJournal, String> {
+        if self.journal.is_none() {
+            let (mut j, sink) = oled_sys::journal_os::open_locked(
+                oled_trust::journal::Scope::Machine,
+                std::time::Duration::from_secs(10),
+            )
+            .map_err(|e| e.what)?;
+            let run = j.begin_run();
+            self.journal = Some((j, sink, run));
+        }
+        self.journal.as_mut().ok_or_else(|| "entry points: no journal".to_string())
     }
 
     /// Releases the journal and COM. The run is NOT committed: a committed run's entries are closed, and the suite's
@@ -301,6 +344,28 @@ fn record_install(
     }
     let change = Change::FileCreated { path: text, after: digest };
     oled_trust::journal::record(j, sink, run, Kind::Install, change, now).map(|_| ()).map_err(|e| e.what)
+}
+
+/// Closes, with Record::Undone, the open Install entries that created the link at `path` (FileCreated naming that path,
+/// compared as the file system compares it: case and separator aside), once the sync has removed that link. Undoes
+/// nothing and touches no file; entries of another path or another change stay open. Returns how many it closed.
+fn record_removal(
+    j: &mut oled_trust::journal::Journal,
+    sink: &mut dyn oled_trust::journal::Sink,
+    path: &Path,
+) -> Result<u32, String> {
+    use oled_trust::journal::{Change, Kind};
+    let seqs: Vec<u64> = j
+        .open_entries()
+        .into_iter()
+        .filter(|e| e.kind == Kind::Install)
+        .filter(|e| matches!(&e.change, Change::FileCreated { path: p, .. } if same_path(Path::new(p), path)))
+        .map(|e| e.seq)
+        .collect();
+    for &seq in &seqs {
+        oled_trust::journal::close(j, sink, seq).map_err(|e| e.what)?;
+    }
+    Ok(seqs.len() as u32)
 }
 
 fn now_unix() -> u64 {
@@ -377,16 +442,7 @@ impl LinkOs for RealLinks {
     }
 
     fn record(&mut self, path: &Path, digest: oled_trust::journal::Digest) -> Result<(), String> {
-        if self.journal.is_none() {
-            let (mut j, sink) = oled_sys::journal_os::open_locked(
-                oled_trust::journal::Scope::Machine,
-                std::time::Duration::from_secs(10),
-            )
-            .map_err(|e| e.what)?;
-            let run = j.begin_run();
-            self.journal = Some((j, sink, run));
-        }
-        let Some((j, sink, run)) = self.journal.as_mut() else { return Err("entry points: no journal".into()) };
+        let (j, sink, run) = self.journal()?;
         record_install(j, sink, *run, path, digest, now_unix())
     }
 
@@ -410,6 +466,17 @@ impl LinkOs for RealLinks {
 
     fn remove(&mut self, path: &Path) -> Result<(), String> {
         std::fs::remove_file(path).map_err(|_| "entry points: a link could not be removed".to_string())
+    }
+
+    fn forget(&mut self, path: &Path) -> Result<(), String> {
+        // No machine journal: no entry names the link (made before the journal, or the journal settled and deleted).
+        let present = oled_sys::journal_os::path(oled_trust::journal::Scope::Machine)
+            .is_some_and(|p| std::fs::symlink_metadata(p).is_ok());
+        if !present {
+            return Ok(());
+        }
+        let (j, sink, _) = self.journal()?;
+        record_removal(j, sink, path).map(|_| ())
     }
 }
 
@@ -502,6 +569,10 @@ mod tests {
             self.events.push(format!("remove {}", path.display()));
             Ok(())
         }
+        fn forget(&mut self, path: &Path) -> Result<(), String> {
+            self.events.push(format!("forget {}", path.display()));
+            Ok(())
+        }
     }
 
     fn link(name: &str, target: &str) -> Found {
@@ -530,9 +601,10 @@ mod tests {
         };
         assert_eq!(run(&mut os, &cfg(true, true), false), Ok(0));
         assert!(os.events.is_empty());
-        // Files switched off: ours is removed, tasks stays.
+        // Files switched off: ours is removed, then its removal journaled; tasks stays.
         assert_eq!(run(&mut os, &cfg(true, false), false), Ok(1));
-        assert_eq!(os.events, [format!("remove {}", Path::new(START).join(en(ComponentId::Files)).display())]);
+        let files = Path::new(START).join(en(ComponentId::Files)).display().to_string();
+        assert_eq!(os.events, [format!("remove {files}"), format!("forget {files}")]);
         // A foreign shortcut with a wanted name (its target is elsewhere) is left alone and not replaced; an
         // unrelated shortcut is never touched either.
         let mut os = Fake {
@@ -554,8 +626,8 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(run(&mut os, &cfg(false, false), false), Ok(1));
-        assert_eq!(os.events.len(), 1);
-        assert!(os.events[0].starts_with("remove "));
+        assert_eq!(os.events.len(), 2);
+        assert!(os.events[0].starts_with("remove ") && os.events[1].starts_with("forget "));
     }
 
     #[test]
@@ -851,5 +923,299 @@ mod tests {
         }
         assert_eq!(display_name(ComponentId::Tasks, false), "Tasks");
         assert_ne!(display_name(ComponentId::Tasks, true), "");
+    }
+    /// A Programs folder and the machine journal, in memory: `list` reads the folder, `write` adds a link whose target
+    /// is the one its bytes name, `remove` deletes one, `record` and `forget` go through the journal's own functions as
+    /// RealLinks's do. Each `sync` is one run, as each real sync opens one.
+    struct Machine {
+        links: Vec<(PathBuf, PathBuf, oled_trust::journal::Digest)>,
+        j: oled_trust::journal::Journal,
+        sink: MemSink,
+        run: Option<oled_trust::journal::RunId>,
+        events: Vec<String>,
+        fail_remove: bool,
+    }
+
+    impl Machine {
+        fn new() -> Machine {
+            Machine {
+                links: Vec::new(),
+                j: oled_trust::journal::Journal::empty(oled_trust::journal::Scope::Machine),
+                sink: MemSink::default(),
+                run: None,
+                events: Vec::new(),
+                fail_remove: false,
+            }
+        }
+
+        fn sync(&mut self, c: &Config, italian: bool) -> Result<u32, String> {
+            self.run = None;
+            run_on(self, c, italian)
+        }
+
+        /// The file names in the folder, sorted.
+        fn names(&self) -> Vec<String> {
+            let mut n: Vec<String> =
+                self.links.iter().map(|(p, ..)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            n.sort();
+            n
+        }
+
+        /// The paths the journal's open entries say were created, sorted; the same when read back from its bytes.
+        fn open_paths(&self) -> Vec<String> {
+            let of = |j: &oled_trust::journal::Journal| {
+                let mut p: Vec<String> = j
+                    .open_entries()
+                    .into_iter()
+                    .filter_map(|e| match &e.change {
+                        oled_trust::journal::Change::FileCreated { path, .. } => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                p.sort();
+                p
+            };
+            let on_disk = oled_trust::journal::Journal::parse(oled_trust::journal::Scope::Machine, &self.sink.0);
+            assert_eq!(of(&on_disk.unwrap()), of(&self.j), "the journal's bytes say what it holds");
+            of(&self.j)
+        }
+
+        /// Every open entry names a link that is in the folder.
+        fn no_entry_names_a_missing_file(&self) {
+            for p in self.open_paths() {
+                assert!(self.links.iter().any(|(l, ..)| same_path(l, Path::new(&p))), "open entry for missing {p}");
+            }
+        }
+
+        /// The undo `undo` makes (the uninstall's or "Undo all"'s) over the files of this folder; the files it deleted
+        /// leave the folder. Returns its report and the paths it deleted.
+        fn undo_with(
+            &mut self,
+            undo: fn(
+                &mut oled_trust::journal::Journal,
+                &mut dyn oled_trust::journal::Sink,
+                &mut dyn oled_trust::journal::JournalOs,
+            ) -> oled_trust::journal::UndoReport,
+        ) -> (oled_trust::journal::UndoReport, Vec<String>) {
+            let files = self.links.iter().map(|(p, _, d)| (p.to_str().unwrap().to_string(), *d)).collect();
+            let mut os = FileOnlyOs { files, ..FileOnlyOs::default() };
+            let r = undo(&mut self.j, &mut self.sink, &mut os);
+            self.links.retain(|(p, ..)| !os.deleted.iter().any(|d| same_path(Path::new(d), p)));
+            os.deleted.sort();
+            (r, os.deleted)
+        }
+    }
+
+    impl LinkOs for Machine {
+        fn list(&mut self, _dir: &Path) -> Vec<Found> {
+            self.links.iter().map(|(p, t, _)| Found { path: p.clone(), target: Some(t.clone()) }).collect()
+        }
+        fn build(&mut self, w: &Want) -> Result<Vec<u8>, String> {
+            self.events.push(format!("build {}", w.file_name));
+            Ok(format!("{}|{}|{}", w.file_name, w.target.display(), w.aumid).into_bytes())
+        }
+        fn record(&mut self, path: &Path, digest: oled_trust::journal::Digest) -> Result<(), String> {
+            self.events.push(format!("record {}", path.display()));
+            let run = match self.run {
+                Some(r) => r,
+                None => *self.run.insert(self.j.begin_run()),
+            };
+            record_install(&mut self.j, &mut self.sink, run, path, digest, 1)
+        }
+        fn write(&mut self, path: &Path, bytes: &[u8]) -> Result<bool, String> {
+            self.events.push(format!("write {}", path.display()));
+            if self.links.iter().any(|(p, ..)| same_path(p, path)) {
+                return Ok(false);
+            }
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            let target = PathBuf::from(text.split('|').nth(1).unwrap());
+            self.links.push((path.to_path_buf(), target, oled_sys::sha256::sha256(bytes).unwrap()));
+            Ok(true)
+        }
+        fn remove(&mut self, path: &Path) -> Result<(), String> {
+            self.events.push(format!("remove {}", path.display()));
+            if self.fail_remove {
+                return Err("in use".into());
+            }
+            self.links.retain(|(p, ..)| !same_path(p, path));
+            Ok(())
+        }
+        fn forget(&mut self, path: &Path) -> Result<(), String> {
+            self.events.push(format!("forget {}", path.display()));
+            record_removal(&mut self.j, &mut self.sink, path).map(|_| ())
+        }
+    }
+
+    fn run_on(os: &mut dyn LinkOs, c: &Config, italian: bool) -> Result<u32, String> {
+        let both = [ComponentId::Tasks, ComponentId::Files];
+        let want = wanted(c, &both, Path::new(START), Path::new(INSTALL), italian);
+        sync_with(os, Path::new(START), Path::new(INSTALL), &want)
+    }
+
+    fn at(name: &str) -> String {
+        Path::new(START).join(name).display().to_string()
+    }
+
+    fn it(c: ComponentId) -> String {
+        format!("{}.lnk", display_name(c, true))
+    }
+
+    /// The install read English where the dock read Italian: its process never applies the config, so the UI state it
+    /// asked was English. The names now follow the config's language and Windows alone, so in every language the
+    /// install makes the links the running dock wants and the dock's next sync changes nothing.
+    #[test]
+    fn the_install_names_the_links_as_the_running_dock_does() {
+        let it_windows: fn() -> bool = || true;
+        let en_windows: fn() -> bool = || false;
+        for w in [it_windows, en_windows] {
+            assert!(!italian_names(Language::En, w));
+            assert!(italian_names(Language::It, w));
+        }
+        assert!(italian_names(Language::Auto, it_windows));
+        assert!(!italian_names(Language::Auto, en_windows));
+        let src = include_str!("entry_points.rs");
+        let body = &src[src.find("pub fn sync(").unwrap()..];
+        let body = &body[..body.find("\n}").unwrap()];
+        assert!(body.contains("italian_names(c.language, windows_ui_italian)"));
+        for state in ["from_lang(", "i18n::italian", "UiLang"] {
+            assert!(!body.contains(state), "sync reads the process's UI state: {state}");
+        }
+        for lang in [Language::En, Language::It, Language::Auto] {
+            for w in [it_windows, en_windows] {
+                let c = Config { language: lang, ..cfg(true, true) };
+                let italian = italian_names(c.language, w);
+                let mut m = Machine::new();
+                assert_eq!(m.sync(&c, italian), Ok(2), "the install");
+                let tasks = if italian { it(ComponentId::Tasks) } else { en(ComponentId::Tasks) };
+                let mut want = vec![tasks, en(ComponentId::Files)];
+                want.sort();
+                assert_eq!(m.names(), want, "{lang:?}");
+                assert_eq!(m.open_paths().len(), 2);
+                m.events.clear();
+                assert_eq!(m.sync(&c, italian_names(c.language, w)), Ok(0), "the dock's sync renames nothing");
+                assert!(m.events.is_empty(), "{:?}", m.events);
+            }
+        }
+    }
+
+    /// A language switch removes our link and closes its entry right after the removal, then journals the new one: no
+    /// open entry names a missing file, and the journal's bytes say the same. And back.
+    #[test]
+    fn a_language_switch_closes_the_entry_of_the_link_it_removes() {
+        let (en_tasks, it_tasks, files) =
+            (at(&en(ComponentId::Tasks)), at(&it(ComponentId::Tasks)), at(&en(ComponentId::Files)));
+        let mut m = Machine::new();
+        assert_eq!(m.sync(&cfg(true, true), false), Ok(2));
+        let mut both = vec![en_tasks.clone(), files.clone()];
+        both.sort();
+        assert_eq!(m.open_paths(), both);
+        m.events.clear();
+        assert_eq!(m.sync(&cfg(true, true), true), Ok(2));
+        let it_name = it(ComponentId::Tasks);
+        let want = [
+            format!("remove {en_tasks}"),
+            format!("forget {en_tasks}"),
+            format!("build {it_name}"),
+            format!("record {it_tasks}"),
+            format!("write {it_tasks}"),
+        ];
+        assert_eq!(m.events, want);
+        let mut now = vec![it_tasks.clone(), files.clone()];
+        now.sort();
+        assert_eq!(m.open_paths(), now);
+        m.no_entry_names_a_missing_file();
+        assert_eq!(m.sync(&cfg(true, true), false), Ok(2), "and back to English");
+        assert_eq!(m.open_paths(), both, "the English link has an entry of its own again");
+        m.no_entry_names_a_missing_file();
+        // Tasks switched off: its link and its entry go; Files stays as it was.
+        assert_eq!(m.sync(&cfg(false, true), false), Ok(1));
+        assert_eq!(m.open_paths(), [files]);
+        m.no_entry_names_a_missing_file();
+    }
+
+    /// A link that could not be removed is still there: its entry stays open.
+    #[test]
+    fn a_link_that_could_not_be_removed_keeps_its_entry() {
+        let mut m = Machine::new();
+        assert_eq!(m.sync(&cfg(true, true), false), Ok(2));
+        m.fail_remove = true;
+        assert!(m.sync(&cfg(true, true), true).is_err());
+        assert!(!m.events.iter().any(|e| e.starts_with("forget ")), "{:?}", m.events);
+        assert!(m.open_paths().contains(&at(&en(ComponentId::Tasks))));
+        m.no_entry_names_a_missing_file();
+    }
+
+    /// Someone else's link under our name (another target) is never removed and never forgotten: a switch leaves it,
+    /// its old entry of ours stays open, and the uninstall finds it changed by another program and leaves it too.
+    #[test]
+    fn someone_elses_link_with_our_name_is_left_alone() {
+        let en_tasks = at(&en(ComponentId::Tasks));
+        let mut m = Machine::new();
+        assert_eq!(m.sync(&cfg(true, true), false), Ok(2));
+        // Another program puts its own link at our name.
+        let theirs = b"theirs".to_vec();
+        for l in m.links.iter_mut().filter(|(p, ..)| same_path(p, Path::new(&en_tasks))) {
+            *l = (l.0.clone(), PathBuf::from("C:\\elsewhere\\other.exe"), oled_sys::sha256::sha256(&theirs).unwrap());
+        }
+        m.events.clear();
+        assert_eq!(m.sync(&cfg(true, true), true), Ok(1), "only the Italian link is made");
+        assert!(!m.events.iter().any(|e| e.starts_with("remove ") || e.starts_with("forget ")), "{:?}", m.events);
+        assert!(m.open_paths().contains(&en_tasks), "the entry of a file that is there stays open");
+        let (r, deleted) = m.undo_with(crate::autostart::undo_suite_entries);
+        let mut ours = vec![at(&it(ComponentId::Tasks)), at(&en(ComponentId::Files))];
+        ours.sort();
+        assert_eq!(deleted, ours, "{r:?}");
+        assert_eq!(r.changed_by_other, [oled_trust::journal::Target::File(en_tasks.clone())]);
+        assert_eq!(m.names(), [en(ComponentId::Tasks)], "their link is still there");
+        // A foreign link at a name we want is not replaced, nor journaled.
+        let mut m = Machine::new();
+        let it_tasks = at(&it(ComponentId::Tasks));
+        m.links.push((PathBuf::from(&it_tasks), PathBuf::from("C:\\elsewhere\\other.exe"), [1; 32]));
+        assert_eq!(m.sync(&cfg(true, true), true), Ok(1));
+        assert_eq!(m.open_paths(), [at(&en(ComponentId::Files))]);
+    }
+
+    /// After switches back and forth, the uninstall still undoes every link we made and only those, with no entry left
+    /// for a link that is gone; "Undo all" (takeovers only) touches none of them.
+    #[test]
+    fn the_uninstall_still_undoes_every_link_we_made() {
+        let mut m = Machine::new();
+        for italian in [false, true, false, true] {
+            assert!(m.sync(&cfg(true, true), italian).is_ok());
+        }
+        m.links.push((PathBuf::from(at("Unrelated.lnk")), PathBuf::from("C:\\elsewhere\\x.exe"), [2; 32]));
+        let (r, deleted) = m.undo_with(crate::journal_ui::undo_takeovers);
+        assert_eq!((r.restored, r.already, deleted.len()), (0, 0, 0), "Undo all leaves the install's links");
+        let (r, deleted) = m.undo_with(crate::autostart::undo_suite_entries);
+        let mut ours = vec![at(&it(ComponentId::Tasks)), at(&en(ComponentId::Files))];
+        ours.sort();
+        assert_eq!(deleted, ours);
+        assert_eq!((r.restored, r.already), (2, 0), "no entry was left for a link that is gone: {r:?}");
+        assert!(r.failed.is_empty() && r.changed_by_other.is_empty());
+        assert!(m.j.open_entries().is_empty());
+        assert_eq!(m.names(), ["Unrelated.lnk"]);
+    }
+
+    /// The removal closes the open Install entries of that path only (case aside), and nothing when none is open.
+    #[test]
+    fn record_removal_closes_only_that_paths_entries() {
+        use oled_trust::journal::{Change, Journal, Kind, Scope};
+        let mut j = Journal::empty(Scope::Machine);
+        let mut sink = MemSink::default();
+        let run = j.begin_run();
+        let a = Path::new(START).join("a.lnk");
+        let b = Path::new(START).join("b.lnk");
+        record_install(&mut j, &mut sink, run, &a, [1; 32], 1).unwrap();
+        record_install(&mut j, &mut sink, run, &b, [1; 32], 1).unwrap();
+        record_install(&mut j, &mut sink, run, &a, [2; 32], 1).unwrap();
+        let other = Change::FileCreated { path: a.to_str().unwrap().into(), after: [3; 32] };
+        oled_trust::journal::record(&mut j, &mut sink, run, Kind::Update, other, 1).unwrap();
+        assert_eq!(record_removal(&mut j, &mut sink, &Path::new(START).join("A.LNK")), Ok(2));
+        let left: Vec<(Kind, u64)> = j.open_entries().into_iter().map(|e| (e.kind.clone(), e.seq)).collect();
+        assert_eq!(left, [(Kind::Install, 2), (Kind::Update, 4)]);
+        let before = sink.0.len();
+        assert_eq!(record_removal(&mut j, &mut sink, &a), Ok(0));
+        assert_eq!(record_removal(&mut j, &mut sink, &Path::new(START).join("c.lnk")), Ok(0));
+        assert_eq!(sink.0.len(), before, "nothing to close writes nothing");
     }
 }

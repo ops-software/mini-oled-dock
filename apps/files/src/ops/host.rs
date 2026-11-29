@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::checks::{check_item, check_name, item_path, same_parent};
 use super::consts::{MAX_RUNNING, PAUSE_OK, STAGE_IN_MEMORY, STAGE_MAX};
 use super::journal::{self, JKind, Journal, PathRepr, StagedItems};
+use super::places::{self, Places};
 use super::runner::{run, RunCtx, RunStats};
 pub use super::runner::{JournalCtx, OpJob, Prepared, Work};
 use super::undo::{self, UndoFs};
@@ -55,6 +56,8 @@ pub struct HostConfig {
     /// Staged items one operation may hold (STAGE_MAX; tests lower it).
     pub stage_max: u64,
     pub fs: Box<dyn UndoFs + Send>,
+    /// The places this host never changes (places::system; tests pass their own).
+    pub places: Arc<Places>,
 }
 
 /// One entry of ops-done.json: an operation that finished while no UI was attached.
@@ -73,7 +76,15 @@ pub struct DoneEntry {
 impl HostConfig {
     /// The production settings over the data folder `data`.
     pub fn new(data: OwnDir, pid: u32, created: u64, roots: Option<Vec<WidePath>>) -> HostConfig {
-        HostConfig { data, pid, created, roots, stage_max: STAGE_MAX, fs: Box::new(undo::OsFs) }
+        HostConfig {
+            data,
+            pid,
+            created,
+            roots,
+            stage_max: STAGE_MAX,
+            fs: Box::new(undo::OsFs),
+            places: places::system(),
+        }
     }
 }
 
@@ -338,7 +349,10 @@ impl Host {
             ),
             OpReq::Rename { op, item, to } => {
                 let roots = s.cfg.roots.clone();
-                if let Err(r) = check_item(&item, OpKind::Rename, roots.as_deref()).and_then(|()| check_name(&to)) {
+                let places = s.cfg.places.clone();
+                if let Err(r) =
+                    check_item(&item, OpKind::Rename, roots.as_deref(), &places).and_then(|()| check_name(&to))
+                {
                     return send(refused(op, r, &name_text(&item)));
                 }
                 let job = OpJob {
@@ -352,10 +366,13 @@ impl Host {
             }
             OpReq::NewFolder { op, parent, name } => {
                 let roots = s.cfg.roots.clone();
+                let places = s.cfg.places.clone();
                 if let Err(r) =
-                    check_item(&parent, OpKind::NewFolder, roots.as_deref()).and_then(|()| check_name(&name))
+                    check_item(&parent, OpKind::NewFolder, roots.as_deref(), &places).and_then(|()| check_name(&name))
                 {
-                    return send(refused(op, r, &name));
+                    // A refused name is named; any other refusal names the folder it was asked of.
+                    let detail = if r == Refusal::BadName { name.to_string() } else { name_text(&parent) };
+                    return send(refused(op, r, &detail));
                 }
                 let job = OpJob {
                     kind: OpKind::NewFolder,
@@ -392,7 +409,7 @@ impl Host {
                     }
                     Ok(k) => {
                         let plan = undo::plan(op, &UndoRecord { kind: k, ..rec });
-                        if let Err((why, detail)) = check_plan(&plan, s.cfg.roots.as_deref()) {
+                        if let Err((why, detail)) = check_plan(&plan, s.cfg.roots.as_deref(), &s.cfg.places) {
                             return send(refused(op, why, &detail));
                         }
                         self.enqueue(&mut s, op, Work::Planned(OpKind::Undo, plan), &send);
@@ -430,7 +447,7 @@ impl Host {
                 }
                 match resume_plan(&s.cfg, op, of) {
                     Ok((plan, missing, obsolete)) => {
-                        if let Err((why, detail)) = check_plan(&plan, s.cfg.roots.as_deref()) {
+                        if let Err((why, detail)) = check_plan(&plan, s.cfg.roots.as_deref(), &s.cfg.places) {
                             return send(refused(op, why, &detail));
                         }
                         if s.running.contains_key(&op) || s.queue.iter().any(|(o, _)| *o == op) {
@@ -469,8 +486,9 @@ impl Host {
             return send(refused(op, Refusal::NoItems, ""));
         };
         let roots = s.cfg.roots.clone();
+        let places = s.cfg.places.clone();
         if let Some(d) = &dest {
-            if let Err(r) = check_item(d, OpKind::Copy, roots.as_deref()) {
+            if let Err(r) = check_item(d, OpKind::Copy, roots.as_deref(), &places) {
                 staged.remove_spill();
                 return send(refused(op, r, &name_text(d)));
             }
@@ -485,7 +503,7 @@ impl Host {
                         break;
                     };
                     for item in &chunk {
-                        if let Err(r) = check_item(item, kind, roots.as_deref()) {
+                        if let Err(r) = check_item(item, kind, roots.as_deref(), &places) {
                             bad = Some((r, name_text(item)));
                             break 'all;
                         }
@@ -651,13 +669,13 @@ fn retire(s: &mut State, op: OpId) {
 }
 
 /// Every item and destination of a plan passes the checks before it is queued.
-fn check_plan(plan: &[Prepared], roots: Option<&[WidePath]>) -> Result<(), (Refusal, String)> {
+fn check_plan(plan: &[Prepared], roots: Option<&[WidePath]>, places: &Places) -> Result<(), (Refusal, String)> {
     for c in plan {
         for item in &c.items {
-            check_item(item, c.kind, roots).map_err(|r| (r, name_text(item)))?;
+            check_item(item, c.kind, roots, places).map_err(|r| (r, name_text(item)))?;
         }
         if let Some(d) = &c.dest {
-            check_item(d, OpKind::Copy, roots).map_err(|r| (r, name_text(d)))?;
+            check_item(d, OpKind::Copy, roots, places).map_err(|r| (r, name_text(d)))?;
         }
     }
     Ok(())
@@ -922,6 +940,8 @@ impl Runner for RealRunner {
                 hook_record: None,
                 slow_post_ms: base.slow_post_ms,
                 bin_off: crate::ops::classify::bin_turned_off,
+                places: places::system(),
+                look: places::look,
             };
             run(op, work, &ctx);
             ops.lock().unwrap_or_else(|e| e.into_inner()).remove(&op);

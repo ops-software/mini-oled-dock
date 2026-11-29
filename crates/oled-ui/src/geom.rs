@@ -140,7 +140,7 @@ impl Scale {
         ((physical as f32) / self.scale()).round() as i32
     }
 
-    /// Focus ring width in physical px: tokens::rim_focus_px, 1.5 logical px rounded half up (2, 2, 2, 3 px at 96, 120,
+    /// Focus ring width in physical px: tokens::rim_focus_px, 2 logical px rounded half up (2, 3, 3, 4 px at 96, 120,
     /// 144, 192 DPI).
     pub fn ring(&self) -> i32 {
         tokens::rim_focus_px(self.dpi)
@@ -201,12 +201,13 @@ mod tests {
     }
 
     #[test]
-    fn ring_geometry_matches_dock_keys() {
+    fn ring_geometry_is_the_kits_two_px_ring() {
         let r = focus_ring(RectP { l: 10, t: 5, r: 36, b: 31 }, 7, Scale { dpi: 96 });
         assert_eq!(r, FocusRing { rect: RectP { l: 6, t: 1, r: 40, b: 35 }, radius: 11, width: 2 });
+        // 192 DPI: gap 4 + width 4 = 8 around the plate.
         let r = focus_ring(RectP { l: 20, t: 10, r: 72, b: 62 }, 14, Scale { dpi: 192 });
-        assert_eq!(r, FocusRing { rect: RectP { l: 13, t: 3, r: 79, b: 69 }, radius: 21, width: 3 });
+        assert_eq!(r, FocusRing { rect: RectP { l: 12, t: 2, r: 80, b: 70 }, radius: 22, width: 4 });
         let r = focus_ring_inset(RectP::wh(0, 0, 100, 28), 4, Scale { dpi: 144 });
-        assert_eq!(r, FocusRing { rect: RectP { l: 2, t: 2, r: 98, b: 26 }, radius: 2, width: 2 });
+        assert_eq!(r, FocusRing { rect: RectP { l: 2, t: 2, r: 98, b: 26 }, radius: 2, width: 3 });
     }
 }

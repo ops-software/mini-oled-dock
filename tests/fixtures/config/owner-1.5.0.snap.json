@@ -70,6 +70,7 @@
   "module_size": 105,
   "background": "#000000",
   "bar_opacity": 100,
+  "accent": "#FFFFFF",
   "settings_window_size": [
     860,
     594

@@ -1,0 +1,46 @@
+TabList
+  Tab "slow" [focusable, selected, busy]
+    Button "Chiudi scheda"
+  Button "Nuova scheda" [focusable]
+Button "Indietro · Alt+←" [disabled]
+Button "Avanti · Alt+→" [disabled]
+Button "Su a made-up · Alt+↑" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] ""
+Toolbar "Percorso"
+  Link "C:" [focusable]
+  Button "Sottocartelle"
+  Link "made-up" [focusable]
+  Button "Sottocartelle"
+  Link "slow" [focusable]
+  Button "Sottocartelle"
+  Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [disabled]
+  Button "Copia" [disabled]
+  Button "Incolla" [disabled]
+  Button "Rinomina" [disabled]
+  Button "Elimina" [disabled]
+  Button "Ordina" [focusable, expandable]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
+Tree
+  TreeItem "Home" [focusable] level 1
+  Label "Questo PC"
+  TreeItem "System (C:)" [focusable, expandable] level 1
+  TreeItem "Data (D:)" [focusable, expandable] level 1
+  Label "Rete"
+  TreeItem "Share (Z:)" [focusable, expandable] level 1
+  TreeItem "Rete" [focusable] level 1
+  TreeItem "Cestino" [focusable] level 1
+Splitter "Ridimensiona i riquadri" [focusable] 24.88889%
+ColumnHeader "Nome" [focusable]
+ColumnHeader "Ultima modifica" [focusable]
+ColumnHeader "Tipo" [focusable]
+ColumnHeader "Dimensione" [focusable]
+Table "Nome" [focusable] 0 of 0
+Label "Caricamento…"
+ProgressIndicator
+Label "384 GB liberi di 1,81 TB"
+Label "System (C:)"
+Label "0 elementi"

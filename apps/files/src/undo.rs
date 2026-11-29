@@ -1,4 +1,4 @@
-//! Undo and redo (P3-files-app 2.2, F3.3): one stack per process in Shared, shared by every window. An entry is pushed
+//! Undo and redo: one stack per process in Shared, shared by every window. An entry is pushed
 //! when the helper sends the undo record of an operation this process asked for; Ctrl+Z sends it back through the
 //! gate (or hands the Recycle Bin to File Explorer); a successful undo goes on the redo stack, and a new operation
 //! clears it.
@@ -45,9 +45,10 @@ impl UndoStack {
         Some(tf(k::FILES_MORE_UNDO, lang, &[("op", &verb(e.kind, lang))]))
     }
 
-    /// "Redo" while something can be done again.
+    /// "Redo Rename", "Redo New folder", "Redo Delete" for the newest entry that can be done again.
     pub fn redo_label(&self, lang: UiLang) -> Option<Text> {
-        (!self.redo.is_empty()).then(|| t(k::FILES_MORE_REDO, lang))
+        let e = self.redo.last()?;
+        Some(tf(k::FILES_MORE_REDO_OP, lang, &[("op", &verb(e.kind, lang))]))
     }
 
     /// A new entry; past the cap the oldest goes.
@@ -101,6 +102,8 @@ pub fn verb(kind: OpKind, lang: UiLang) -> Text {
     match kind {
         OpKind::Rename => t(k::FILES_MENU_RENAME, lang),
         OpKind::NewFolder => t(k::FILES_MENU_NEW_FOLDER, lang),
+        OpKind::Copy => t(k::FILES_CMD_COPY, lang),
+        OpKind::Move => t(k::FILES_CMD_MOVE, lang),
         _ => lang.kit(oled_ui::strings::k::KIT_VERB_DELETE),
     }
 }

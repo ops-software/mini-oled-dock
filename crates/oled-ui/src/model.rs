@@ -4,9 +4,10 @@ use std::borrow::Cow;
 
 use crate::command::CommandId;
 use crate::geom::PointP;
+use crate::glyph::Glyph;
 use crate::node::Text;
 use crate::text::Trim;
-use crate::theme::TypeRole;
+use crate::theme::{Ink, TypeRole};
 use crate::w3::IconBitmap;
 
 /// A row's stable key (files: EntryId; tasks: hash of (pid, create time)).
@@ -54,7 +55,26 @@ pub trait TableModel: ListModel {
         let _ = row;
         RowMotion::NONE
     }
+    /// The hint of a hovered row (a style with the A row look draws it after the name, once the pointer has rested
+    /// on the row for HOVER_DELAY, and only when it fits); None: no hint.
+    fn hover_hint(&self, row: usize) -> Option<Text> {
+        let _ = row;
+        None
+    }
+    /// The tooltip of a row (and its accessible description), shown once the pointer rests on the row; None: none.
+    fn row_tip(&self, row: usize) -> Option<Text> {
+        let _ = row;
+        None
+    }
+    /// The rows that are sections, ascending, when the model knows them without being asked row by row; None: the
+    /// table finds them from RowOut::section (only for a style with section_extra, up to SECTION_SCAN_MAX rows).
+    fn section_rows(&self) -> Option<Cow<'_, [usize]>> {
+        None
+    }
 }
+
+/// The most rows the table scans for sections when the model does not say which rows they are.
+pub const SECTION_SCAN_MAX: usize = 20_000;
 
 /// A row's paint-time motion. Hit testing and the accessibility rects ignore it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,16 +200,23 @@ pub struct CellOut {
     pub trim: Trim,
     pub align: Align,
     pub heat: Option<HeatStep>,
+    /// The column's hue. With a hue the heat steps are the 0..=4 of the spec (0 and 1 have no plate, 2 to 4 a plate
+    /// in the hue); without one they are the four grey plates of 1..=4.
+    pub heat_hue: Option<Ink>,
     pub icon: Option<IconRef>,
     pub badge: Option<Badge>,
     /// Dimmed while on the clipboard as cut.
     pub cut: bool,
     /// The icon alone drawn at half alpha (files: hidden items), the text unchanged.
     pub dim_icon: bool,
+    /// A 7 px dot in this ink before the text of a cell (a status word: 6 px gap).
+    pub lead_dot: Option<FgRole>,
     /// The status slot, CAPTION, right.
     pub note: Option<(Text, FgRole)>,
     /// Shown on hover.
     pub action: Option<RowAction>,
+    /// The glyph drawn before the action's label (the A look).
+    pub action_glyph: Option<Glyph>,
     pub tip: Option<Text>,
 }
 
@@ -664,6 +691,16 @@ pub enum SelectionLook {
     Bar,
 }
 
+/// Which family of looks a part of a table has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TableLook {
+    /// The 1.8 look.
+    #[default]
+    Classic,
+    /// The click language of 1.9: plates, the accent bar, the ghost chevron.
+    A,
+}
+
 /// A table's look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableStyle {
@@ -673,6 +710,14 @@ pub struct TableStyle {
     pub header: bool,
     pub icon_x: i32,
     pub merge_runs: bool,
+    /// The rows: plates, the selection bar, the focus ring, the icon column, the hint and the inline action.
+    pub row_look: TableLook,
+    /// The column header: its plates, ghost chevron and legend squares.
+    pub header_look: TableLook,
+    /// The A look keeps the icon column even for a row with no icon, so the text never shifts when one arrives.
+    pub icon_reserved: bool,
+    /// Logical px a section row is taller than the others (the space above its target); 0: sections are plain rows.
+    pub section_extra: i32,
 }
 
 impl TableStyle {
@@ -683,6 +728,10 @@ impl TableStyle {
         header: true,
         icon_x: 12,
         merge_runs: true,
+        row_look: TableLook::Classic,
+        header_look: TableLook::Classic,
+        icon_reserved: false,
+        section_extra: 0,
     };
     pub const TASKS: TableStyle = TableStyle {
         selection: SelectionLook::Bar,
@@ -691,7 +740,26 @@ impl TableStyle {
         header: false,
         icon_x: 32,
         merge_runs: false,
+        row_look: TableLook::Classic,
+        header_look: TableLook::Classic,
+        icon_reserved: false,
+        section_extra: 0,
     };
+    /// Folio's list in the A look: a plate inside an 8 px side inset, the icon 12 from the plate's edge, a header.
+    pub const FILES_LIST: TableStyle = TableStyle {
+        selection: SelectionLook::Bar,
+        row_inset: 8,
+        hover_rim: true,
+        header: true,
+        icon_x: 20,
+        merge_runs: false,
+        row_look: TableLook::A,
+        header_look: TableLook::A,
+        icon_reserved: true,
+        section_extra: 0,
+    };
+    /// Tasks' tables in the A look: as FILES_LIST, with section rows 8 px taller than the others.
+    pub const TASKS_LIST: TableStyle = TableStyle { section_extra: 8, ..TableStyle::FILES_LIST };
 }
 
 /// Where a row scrolled into view lands.

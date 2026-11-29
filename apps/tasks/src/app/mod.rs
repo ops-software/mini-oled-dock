@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod args;
+pub mod dock;
 pub mod dock_names;
 pub mod exec;
 #[cfg(feature = "fault-inject")]
@@ -16,6 +17,7 @@ pub mod names_bin;
 pub mod options;
 pub mod paths;
 pub mod presence;
+pub mod procinfo;
 pub mod resolver;
 pub mod sampling;
 pub mod selftest;
@@ -48,8 +50,23 @@ pub const STAGE_BETA: bool = true;
 /// The key the main window's placement is stored under.
 pub const MAIN_PLACEMENT: PlacementKey = PlacementKey("main");
 /// The window's size at its first start and its minimum, logical px.
-const WINDOW_SIZE: SizeL = SizeL { w: 640, h: 560 };
+const WINDOW_SIZE: SizeL = SizeL { w: 1100, h: 720 };
 const WINDOW_MIN: SizeL = SizeL { w: 520, h: 400 };
+/// The main window's spec: its first-start size, its minimum and where its placement is kept.
+pub fn main_spec(title: String, opened_by_chord: bool) -> WindowSpec {
+    WindowSpec {
+        kind: WindowKind::Opaque { min: WINDOW_MIN, caption: Caption::System },
+        class: WINDOW_CLASS,
+        title: title.into(),
+        size: WINDOW_SIZE,
+        owner: None,
+        esc_closes: true,
+        placement: Some(MAIN_PLACEMENT),
+        icon_resource: Some(1),
+        opened_by_chord,
+    }
+}
+
 /// The system root of Deps::inert: the fixtures' Windows folder (scenes and Harness tests classify against it).
 const INERT_SYSTEM_ROOT: &str = "C:\\Windows";
 
@@ -61,8 +78,11 @@ pub struct Deps {
     pub state: state::StateHandle,
     pub sampling: sampling::Sampling,
     pub resolver: Option<resolver::Resolver>,
+    /// The reader of the facts the snapshot does not carry (user, command line, priority class, efficiency mode).
+    pub procinfo: Option<procinfo::ProcInfo>,
     pub launcher: Arc<dyn launch::Launcher>,
     pub exec: Arc<dyn exec::Executor>,
+    pub dock: Arc<dyn dock::DockLink>,
     pub instance: Option<instance::Guard>,
     pub system_root: String,
     pub install_dir: Option<PathBuf>,
@@ -80,8 +100,10 @@ impl Deps {
             state: state::StateHandle::default(),
             sampling: sampling::Sampling::inert(),
             resolver: None,
+            procinfo: None,
             launcher,
             exec,
+            dock: Arc::new(dock::RecordingDock::default()),
             instance: None,
             system_root: INERT_SYSTEM_ROOT.to_string(),
             install_dir: None,
@@ -154,7 +176,8 @@ fn run_window(show: Show, paths: &paths::Paths) -> ExitCode {
     // (9) The stores, the launcher and the executor.
     let options = options::load(paths);
     let state = state::load(paths);
-    let launcher: Arc<dyn launch::Launcher> = Arc::new(launch::Win32Launcher);
+    let win_launcher = Arc::new(launch::Win32Launcher::default());
+    let launcher: Arc<dyn launch::Launcher> = win_launcher.clone();
     let executor = exec::Win32Executor::new(Arc::clone(&launcher));
     // (10) The sampler starts now, so snapshot A runs while the window is built.
     let first =
@@ -183,17 +206,7 @@ fn run_window(show: Show, paths: &paths::Paths) -> ExitCode {
     let title_key = if STAGE_BETA { k::TASKS_WINDOW_TITLE_BETA } else { k::TASKS_WINDOW_TITLE };
     let title = oled_sys::i18n::subst(&strings::t(lang, title_key), &[("name", name.as_ref())]);
     let stored = state.load(MAIN_PLACEMENT).is_some();
-    let spec = WindowSpec {
-        kind: WindowKind::Opaque { min: WINDOW_MIN, caption: Caption::System },
-        class: WINDOW_CLASS,
-        title: title.into(),
-        size: WINDOW_SIZE,
-        owner: None,
-        esc_closes: true,
-        placement: Some(MAIN_PLACEMENT),
-        icon_resource: Some(1),
-        opened_by_chord: show.from_chord || !stored,
-    };
+    let spec = main_spec(title, show.from_chord || !stored);
     let deps = Deps {
         lang,
         nf: num_fmt(lang),
@@ -201,8 +214,10 @@ fn run_window(show: Show, paths: &paths::Paths) -> ExitCode {
         state: state.clone(),
         sampling,
         resolver: None,
+        procinfo: None,
         launcher,
         exec: executor.clone(),
+        dock: Arc::new(dock::Win32Dock),
         instance,
         system_root: system_root(),
         install_dir,
@@ -222,10 +237,15 @@ fn run_window(show: Show, paths: &paths::Paths) -> ExitCode {
     let poster = proxy.clone();
     state.attach(Box::new(move || poster.send(Box::new(state::StateDirty))));
     executor.attach(proxy.clone());
+    win_launcher.attach(proxy.clone());
     let _presence = event_loop.hwnd(w).map(|hwnd| presence::install(proxy.clone(), hwnd));
     let names = resolver::ResolverDeps::new(paths, root.as_ref().map(|r| r.path.as_path()), lang);
     if let Some(r) = resolver::start(proxy.clone(), names) {
         let _ = proxy.send(Box::new(resolver::Started(r)));
+    }
+    // The process-facts reader starts the same way and sleeps until a page asks it for rows.
+    if let Some(p) = procinfo::start(proxy.clone()) {
+        let _ = proxy.send(Box::new(procinfo::Started(p)));
     }
     // The suite's Updated message reaches the screen's app_message (TS3).
     // SAFETY: a NUL-terminated string that lives for the call.

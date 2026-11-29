@@ -5,10 +5,7 @@ TabList
 Button "Indietro · Alt+←" [disabled]
 Button "Avanti · Alt+→" [disabled]
 Button "Su a made-up · Alt+↑" [focusable]
-Button "Nuovo" [focusable]
-Button "Ordina" [focusable]
-Button "Visualizza" [focusable]
-Button "Altro" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] ""
 Toolbar "Percorso"
   Link "C:" [focusable]
   Button "Sottocartelle"
@@ -17,15 +14,22 @@ Toolbar "Percorso"
   Link "documents" [focusable]
   Button "Sottocartelle"
   Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [focusable]
+  Button "Copia" [focusable]
+  Button "Incolla" [disabled]
+  Button "Rinomina" [focusable]
+  Button "Elimina" [focusable]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
 Tree
+  TreeItem "Home" [focusable] level 1
   Label "Questo PC"
-  TreeItem "System (C:)" [focusable, selected, expandable] level 1
+  TreeItem "System (C:)" [focusable, expandable] level 1
   TreeItem "Data (D:)" [focusable, expandable] level 1
   Label "Rete"
-  TreeItem "Share (Z:)" [focusable, expandable] level 1
-  TreeItem "Rete ↗" [focusable] level 1
-  TreeItem "Cestino ↗" [focusable] level 1
-Splitter "Ridimensiona i riquadri" [focusable] 25%
+Splitter "Ridimensiona i riquadri" [focusable] 28%
 ColumnHeader "Nome" [focusable]
 ColumnHeader "Ultima modifica" [focusable]
 ColumnHeader "Tipo" [focusable]
@@ -41,5 +45,7 @@ Table "Nome" 4 of 9
   Row "report-final-v3.pdf" [focusable] 8 of 9
   Row "setup-tool-1.4.2.exe" [focusable] 9 of 9
 TextInput "Rinomina" [focusable] "contract-draft-for-the-apartment-on-the-long-street-07.docx"
+Label "384 GB liberi di 1,81 TB"
+Label "System (C:)"
 Label "9 elementi"
-Label " · 1 selezionato · 47,4 KB"
+Label "1 selezionato, 47,4 KB"

@@ -21,3 +21,28 @@ RadioGroup "Mode, none"
   Radio "Off" [focusable]
   Radio "Auto" [focusable]
   Radio "On" [focusable]
+Label "Segmented, click style"
+RadioGroup "View"
+  Radio "Groups" [focusable]
+  Radio "Tree" [focusable, selected]
+  Radio "List" [focusable]
+RadioGroup "View"
+  Radio "Groups" [focusable]
+  Radio "Tree" [focusable, selected]
+  Radio "List" [focusable]
+RadioGroup "View"
+  Radio "Groups" [focusable]
+  Radio "Tree" [focusable, selected]
+  Radio "List" [focusable]
+RadioGroup "View"
+  Radio "Groups" [focusable]
+  Radio "Tree" [focusable, selected]
+  Radio "List" [focusable]
+RadioGroup "View"
+  Radio "Groups" [focusable]
+  Radio "Tree" [focusable, selected]
+  Radio "List" [focusable]
+RadioGroup "View" [disabled]
+  Radio "Groups" [disabled]
+  Radio "Tree" [disabled, selected]
+  Radio "List" [disabled]

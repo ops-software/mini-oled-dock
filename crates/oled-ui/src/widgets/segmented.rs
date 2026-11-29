@@ -1,10 +1,12 @@
 //! Segmented (F-K1, P2-kit 2.6): the dock's choice control (R1: settings_view.rs Control::Choice and seg_widths), with
 //! pressed and focus states and one Tab stop with roving arrows (SPEC-platform 5.3.5).
 
-use super::paint::{lerp_ink, text_centered};
+use super::icon_button::PreviewState;
+use super::paint::{lerp_ink, paint_plate, text_centered, PlateState};
 use crate::cx::{EventCx, LayoutCx, PaintCx};
 use crate::event::{A11yAction, Event, Key, MouseButton};
-use crate::geom::{RectP, SizeP};
+use crate::geom::{PointP, RectP, SizeP};
+use crate::glyph::Glyph;
 use crate::node::{Actions, Focusable, Node, NodeFlags, NodeId, Role, Text, WidgetId};
 use crate::screen::Widget;
 use crate::theme::{Ink, TypeRole};
@@ -28,11 +30,100 @@ pub struct Segmented {
     selected: Option<usize>,
     /// The segments' rects, set by layout.
     segs: Vec<RectP>,
+    /// The click-language look (opt-in): a 32 px track of 28 px segments.
+    click: bool,
+    enabled: bool,
+    glyphs: Vec<Glyph>,
+    tips: Vec<Text>,
+    track: RectP,
+    look: Option<(usize, PreviewState)>,
 }
+
+/// The click-language geometry, logical px: the segment padding at the sides of a label, the track padding, the gap
+/// between segments, the segment height, the glyph and its gap to the label, the underline's inset and thickness.
+const CLICK_SEG_PAD: i32 = 10;
+const CLICK_TRACK_PAD: i32 = 2;
+const CLICK_GAP: i32 = 2;
+const CLICK_SEG_H: i32 = 28;
+const CLICK_GLYPH: i32 = 16;
+const CLICK_GLYPH_GAP: i32 = 6;
+const UNDERLINE_INSET: i32 = 8;
+const UNDERLINE_H: i32 = 2;
 
 impl Segmented {
     pub fn new(id: WidgetId, label: Text, options: Vec<Text>, selected: Option<usize>) -> Segmented {
-        Segmented { id, label, options, selected, segs: Vec::new() }
+        Segmented {
+            id,
+            label,
+            options,
+            selected,
+            segs: Vec::new(),
+            click: false,
+            enabled: true,
+            glyphs: Vec::new(),
+            tips: Vec::new(),
+            track: RectP::EMPTY,
+            look: None,
+        }
+    }
+
+    /// For galleries: paints segment `i` as hovered or pressed, or the track as focused, without a pointer or a keyboard.
+    pub fn preview(&mut self, look: Option<(usize, PreviewState)>) {
+        self.look = look;
+    }
+
+    /// The click-language look: track 32 high with padding 2 and gap 2, segments 28 high at corner 4, the chosen one
+    /// with a plate, a strong label and an accent underline; one ring around the track.
+    pub fn set_click_style(&mut self, on: bool) {
+        self.click = on;
+    }
+
+    /// A glyph before each label (click style); fewer glyphs than options leave the rest without.
+    pub fn set_glyphs(&mut self, glyphs: Vec<Glyph>) {
+        self.glyphs = glyphs;
+    }
+
+    /// The tip of each segment (the view's name and its shortcut, "Name \u{b7} Ctrl+1"); the node's description.
+    pub fn set_tips(&mut self, tips: Vec<Text>) {
+        self.tips = tips;
+    }
+
+    pub fn set_enabled(&mut self, on: bool) {
+        self.enabled = on;
+    }
+
+    /// The segment label font of the click style: Caption, 600 so that a chosen label does not change the width.
+    fn click_font(cx: &mut LayoutCx) -> crate::text::FontId {
+        let (scale, ts) = (cx.scale(), cx.tokens().text_scale);
+        cx.text().font(TypeRole::Caption, Some(600), scale, ts)
+    }
+
+    fn click_widths(&self, cx: &mut LayoutCx) -> Vec<i32> {
+        let font = Self::click_font(cx);
+        let pad = cx.px(CLICK_SEG_PAD);
+        let glyph = cx.px(CLICK_GLYPH + CLICK_GLYPH_GAP);
+        let mut out = Vec::with_capacity(self.options.len());
+        for (i, o) in self.options.iter().enumerate() {
+            let g = if self.glyphs.get(i).is_some() { glyph } else { 0 };
+            out.push(cx.text().width(o, font) + 2 * pad + g);
+        }
+        out
+    }
+
+    fn click_total(&self, cx: &mut LayoutCx) -> i32 {
+        let widths = self.click_widths(cx);
+        let n = widths.len() as i32;
+        widths.iter().sum::<i32>() + (n - 1).max(0) * cx.px(CLICK_GAP) + 2 * cx.px(CLICK_TRACK_PAD)
+    }
+
+    /// The width the control takes (the click style's track or the plain one's segments): for a screen that places
+    /// something to its left, the control being laid out against its right edge.
+    pub fn width(&self, cx: &mut LayoutCx) -> i32 {
+        if self.click {
+            self.click_total(cx)
+        } else {
+            self.widths(cx).iter().sum()
+        }
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -87,36 +178,70 @@ impl Widget for Segmented {
     type Out = SegOut;
 
     fn layout(&mut self, cx: &mut LayoutCx, rect: RectP) {
-        let widths = self.widths(cx);
-        let total: i32 = widths.iter().sum();
-        let h = cx.px(SEG_H);
-        let top = (rect.t + rect.b) / 2 - h / 2;
-        let mut x = rect.r - total;
         self.segs.clear();
-        for w in widths {
-            self.segs.push(RectP { l: x, t: top, r: x + w, b: top + h });
-            x += w;
+        let track = if self.click {
+            let widths = self.click_widths(cx);
+            let total = self.click_total(cx);
+            let (h, seg_h) = (cx.px(cx.tokens().size.click_h), cx.px(CLICK_SEG_H));
+            let (pad, gap) = (cx.px(CLICK_TRACK_PAD), cx.px(CLICK_GAP));
+            let top = (rect.t + rect.b) / 2 - h / 2;
+            let mut x = rect.r - total + pad;
+            for w in widths {
+                self.segs.push(RectP::wh(x, top + (h - seg_h) / 2, w, seg_h));
+                x += w + gap;
+            }
+            RectP { l: rect.r - total, t: top, r: rect.r, b: top + h }
+        } else {
+            let widths = self.widths(cx);
+            let total: i32 = widths.iter().sum();
+            let h = cx.px(SEG_H);
+            let top = (rect.t + rect.b) / 2 - h / 2;
+            let mut x = rect.r - total;
+            for w in widths {
+                self.segs.push(RectP { l: x, t: top, r: x + w, b: top + h });
+                x += w;
+            }
+            RectP { l: rect.r - total, t: top, r: rect.r, b: top + h }
+        };
+        self.track = track;
+        let mut group = Node::new(self.node_id(), Role::RadioGroup, track).label(self.label.clone());
+        if !self.enabled {
+            group = group.flags(NodeFlags::DISABLED);
         }
-        let track = RectP { l: rect.r - total, t: top, r: rect.r, b: top + h };
-        cx.push(Node::new(self.node_id(), Role::RadioGroup, track).label(self.label.clone()));
+        cx.push(group);
         let stop = self.stop();
         for (i, (seg, text)) in self.segs.iter().zip(&self.options).enumerate() {
             let mut flags = NodeFlags::HOVER_FADE;
             if self.selected == Some(i) {
                 flags = flags | NodeFlags::SELECTED;
             }
-            let focus = if i == stop { Focusable::Tab } else { Focusable::Roving };
-            let node = Node::new(self.seg_node(i), Role::Radio, *seg)
+            if !self.enabled {
+                flags = flags | NodeFlags::DISABLED;
+            }
+            let focus = if !self.enabled {
+                Focusable::No
+            } else if i == stop {
+                Focusable::Tab
+            } else {
+                Focusable::Roving
+            };
+            let mut node = Node::new(self.seg_node(i), Role::Radio, *seg)
                 .parent(self.node_id())
                 .flags(flags)
                 .focus(focus)
                 .label(text.clone())
                 .actions(Actions::CLICK | Actions::FOCUS);
+            if let Some(tip) = self.tips.get(i) {
+                node = node.description(tip.clone());
+            }
             cx.push(node);
         }
     }
 
     fn paint(&self, cx: &mut PaintCx) {
+        if self.click {
+            return self.paint_click(cx);
+        }
         let (Some(first), Some(last)) = (self.segs.first(), self.segs.last()) else { return };
         let c = cx.tokens().color.clone();
         let track = RectP { l: first.l, r: last.r, ..*first };
@@ -144,6 +269,9 @@ impl Widget for Segmented {
 
     fn event(&mut self, cx: &mut EventCx, ev: &Event) -> Option<SegOut> {
         let i = self.index_of(cx.target()?)?;
+        if !self.enabled {
+            return None;
+        }
         match ev {
             Event::Click { button: MouseButton::Left, .. } | Event::A11y(_, A11yAction::Click) => self.select(cx, i),
             Event::Key { key: Key::ENTER, down: true, .. } => {
@@ -175,8 +303,91 @@ impl Widget for Segmented {
     }
 
     fn preferred(&mut self, cx: &mut LayoutCx) -> SizeP {
+        if self.click {
+            return SizeP { w: self.click_total(cx), h: cx.px(cx.tokens().size.click_h) };
+        }
         let widths = self.widths(cx);
         SizeP { w: widths.iter().sum(), h: cx.px(SEG_H) }
+    }
+}
+
+impl Segmented {
+    /// The click-language drawing: the track plate and rim, a plate per segment under the pointer or chosen, the label
+    /// in Ink 2 (Ink 1 strong when chosen) and the accent underline of the chosen one; the ring is around the track.
+    fn paint_click(&self, cx: &mut PaintCx) {
+        let c = cx.tokens().color.clone();
+        let radius = cx.px(cx.tokens().radius.s);
+        let seg_radius = cx.px(cx.tokens().radius.xs);
+        let track = self.track;
+        let (fill, rim) =
+            if self.enabled { (c.fill_control, c.rim_control) } else { (c.fill_control_off, c.rim_control) };
+        cx.fill(track, radius, fill);
+        cx.stroke(track, radius, cx.px(1).max(1), rim);
+        let (scale, ts) = (cx.env.scale, cx.env.tokens.text_scale);
+        let font = cx.res.text.font(TypeRole::Caption, Some(600), scale, ts);
+        let normal = cx.res.text.font(TypeRole::Caption, None, scale, ts);
+        let mut ring = false;
+        for (i, (seg, text)) in self.segs.iter().zip(&self.options).enumerate() {
+            let id = self.seg_node(i);
+            let chosen = self.selected == Some(i);
+            let looks = self.look.filter(|(j, _)| *j == i).map(|(_, s)| s);
+            let t = if !self.enabled {
+                0.0
+            } else if looks == Some(PreviewState::Hover) {
+                1.0
+            } else {
+                cx.hover_t(id)
+            };
+            let state = if !self.enabled {
+                PlateState::Disabled
+            } else if cx.pressed(id) || looks == Some(PreviewState::Pressed) {
+                PlateState::Pressed
+            } else if chosen && t > 0.0 {
+                PlateState::SelectedHover
+            } else if chosen {
+                PlateState::Selected
+            } else {
+                PlateState::Hover(t)
+            };
+            // Hover on a segment is the plate alone: the rim belongs to the track.
+            match state {
+                PlateState::Hover(t) => cx.fill(*seg, seg_radius, c.fill_hover.faded(t)),
+                other => paint_plate(cx, *seg, seg_radius, other),
+            }
+            let ink = if !self.enabled {
+                c.fg_disabled
+            } else if chosen {
+                c.fg_primary
+            } else {
+                lerp_ink(c.fg_secondary, c.fg_hot, t)
+            };
+            let g = self.glyphs.get(i).copied();
+            let glyph_w = if g.is_some() { cx.px(CLICK_GLYPH + CLICK_GLYPH_GAP) } else { 0 };
+            let l = cx.res.text.layout(
+                text,
+                if chosen { font } else { normal },
+                &crate::text::LayoutOpts { max_width: None, trim: crate::text::Trim::None, wrap: false },
+            );
+            let inner = glyph_w + l.width;
+            let x0 = seg.l + (seg.w() - inner) / 2;
+            if let Some(g) = g {
+                let side = cx.px(CLICK_GLYPH);
+                cx.glyph(RectP::wh(x0, seg.t + (seg.h() - side) / 2, side, side), g, ink);
+            }
+            cx.text(&l, PointP { x: x0 + glyph_w, y: seg.t + (seg.h() - l.height) / 2 }, ink);
+            if chosen && self.enabled {
+                let (inset, th) = (cx.px(UNDERLINE_INSET), cx.px(UNDERLINE_H).max(1));
+                cx.fill(RectP { l: seg.l + inset, t: seg.b - th, r: seg.r - inset, b: seg.b }, 0, c.accent_ui);
+            }
+            ring |= cx.focused(id);
+        }
+        if ring {
+            cx.focus_ring(track, radius, false);
+        } else if matches!(self.look, Some((_, PreviewState::Focus))) {
+            let ring = crate::geom::focus_ring(track, radius, cx.env.scale);
+            let ink = cx.tokens().color.rim_focus;
+            cx.stroke(ring.rect, ring.radius, ring.width, ink);
+        }
     }
 }
 

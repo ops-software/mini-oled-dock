@@ -28,6 +28,10 @@ const WRITE_DELAY_MS: u32 = 2000;
 const FILE_CAP: u64 = 64 * 1024;
 /// Placements of other monitor layouts kept in the file, the current one included; the oldest is dropped.
 pub const MAX_LAYOUTS: usize = 8;
+/// Entries kept of what Run new task was given, newest first.
+pub const MAX_RUN_HISTORY: usize = 10;
+/// The longest entry kept (chars): a longer text is run but not remembered, so the file stays small.
+pub const MAX_RUN_ENTRY: usize = 1024;
 
 /// The main window's placement under one monitor layout, as the file holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +57,8 @@ struct Inner {
     layout: String,
     /// Reads the layout id now; None: the id never changes (tests).
     layout_fn: Option<fn() -> String>,
+    /// What Run new task was given, newest first, at most MAX_RUN_HISTORY, no two equal.
+    run_history: Vec<String>,
     /// Tree mode's collapsed nodes (row keys), for the session only: never written.
     tree_collapsed: std::collections::HashSet<u64>,
     /// Changed since the last flush.
@@ -97,6 +103,18 @@ impl StateHandle {
         if let Some(c) = self.lock().collapsed.get_mut(section_index(s)) {
             *c = Some(on);
         }
+    }
+
+    /// What Run new task was given before, newest first.
+    pub fn run_history(&self) -> Vec<String> {
+        self.lock().run_history.clone()
+    }
+
+    /// Remembers one more thing given to Run new task: it goes first, an equal earlier entry (same letters, any case)
+    /// is merged into it, and only the newest MAX_RUN_HISTORY stay. A blank or very long text is not remembered.
+    pub fn push_run(&self, text: &str) {
+        let mut g = self.lock();
+        push_run_entry(&mut g.run_history, text);
     }
 
     /// Whether the Tree node of this row key is collapsed (session only).
@@ -237,6 +255,13 @@ fn apply_file(g: &mut Inner, bytes: &[u8]) -> bool {
     for (i, name) in COLLAPSED_KEYS.iter().enumerate() {
         g.collapsed[i] = v.get("collapsed").and_then(|c| c.get(name)).and_then(Value::as_bool);
     }
+    g.run_history.clear();
+    if let Some(list) = v.get("run_history").and_then(Value::as_array) {
+        // The file's order is newest first: the oldest is pushed first.
+        for e in list.iter().rev().filter_map(Value::as_str) {
+            push_run_entry(&mut g.run_history, e);
+        }
+    }
     let mut entries = Vec::new();
     if let Some(map) = v.get("placements").and_then(Value::as_object) {
         for (id, e) in map {
@@ -257,6 +282,18 @@ fn apply_file(g: &mut Inner, bytes: &[u8]) -> bool {
 }
 
 const COLLAPSED_KEYS: [&str; 3] = ["apps", "background", "windows"];
+
+/// The history rule of Run new task (see `StateHandle::push_run`).
+fn push_run_entry(list: &mut Vec<String>, text: &str) {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > MAX_RUN_ENTRY {
+        return;
+    }
+    let key = text.to_lowercase();
+    list.retain(|e| e.to_lowercase() != key);
+    list.insert(0, text.to_string());
+    list.truncate(MAX_RUN_HISTORY);
+}
 
 /// One placement of the file; None when a field is missing or the wrong type.
 fn entry_of(id: &str, v: &Value) -> Option<Entry> {
@@ -309,6 +346,9 @@ fn render(g: &Inner) -> Vec<u8> {
     root.insert("version".into(), json!(1));
     root.insert("placements".into(), Value::Object(placements));
     root.insert("collapsed".into(), Value::Object(collapsed));
+    if !g.run_history.is_empty() {
+        root.insert("run_history".into(), json!(g.run_history));
+    }
     if let Some(m) = g.view {
         let name = match m {
             ViewMode::Grouped => "grouped",
@@ -446,6 +486,42 @@ mod tests {
             "the old entry is unchanged"
         );
         assert_eq!(load_with(&paths, "bbbb").load(MAIN_PLACEMENT).map(|p| p.dpi), Some(96));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn run_history_is_newest_first_without_duplicates_and_capped_at_ten() {
+        let s = StateHandle::default();
+        for n in 0..12 {
+            s.push_run(&format!("prog{n}.exe"));
+        }
+        let h = s.run_history();
+        assert_eq!(h.len(), MAX_RUN_HISTORY, "only the last ten stay");
+        assert_eq!((h[0].as_str(), h[9].as_str()), ("prog11.exe", "prog2.exe"));
+        s.push_run("  PROG5.exe ");
+        let h = s.run_history();
+        assert_eq!(h[0], "PROG5.exe", "an equal entry in any case moves to the front with the new spelling");
+        assert_eq!(h.iter().filter(|e| e.eq_ignore_ascii_case("prog5.exe")).count(), 1);
+        assert_eq!(h.len(), MAX_RUN_HISTORY);
+        s.push_run("   ");
+        s.push_run(&"x".repeat(MAX_RUN_ENTRY + 1));
+        assert_eq!(s.run_history(), h, "a blank or an enormous text is not remembered");
+    }
+
+    #[test]
+    fn run_history_survives_a_restart_in_the_same_order() {
+        let d = temp("runhist");
+        let p = Paths { roaming: None, local: Some(d.clone()) };
+        let a = load_with(&p, "aaaa");
+        for e in ["one", "two", "one", "three"] {
+            a.push_run(e);
+        }
+        a.touch();
+        a.flush();
+        let b = load_with(&p, "aaaa");
+        assert_eq!(b.run_history(), vec!["three", "one", "two"]);
+        let raw: Value = serde_json::from_slice(&std::fs::read(d.join("state.json")).unwrap()).unwrap();
+        assert_eq!(raw["run_history"], json!(["three", "one", "two"]));
         let _ = std::fs::remove_dir_all(&d);
     }
 

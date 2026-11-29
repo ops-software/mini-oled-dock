@@ -32,6 +32,34 @@ pub enum OpenSort {
     Memory,
 }
 
+/// "names" | "icons": the left bar's saved width (a narrow window collapses it by itself without changing this).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RailMode {
+    #[default]
+    Names,
+    Icons,
+}
+
+/// "auto" | "line" | "off": the resource strip above the list (read by the strip itself).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StripMode {
+    #[default]
+    Auto,
+    Line,
+    Off,
+}
+
+/// One column of the Details page as tasks.json keeps it (the shape of Folio's files.json columns).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ColumnPref {
+    pub id: String,
+    pub width: i32,
+    pub visible: bool,
+}
+
+/// The most columns the file may list; the page has fewer.
+const MAX_COLUMN_PREFS: usize = 32;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TasksOptions {
     /// "0.5" | "1" | "2" | "5" | "paused".
@@ -39,6 +67,10 @@ pub struct TasksOptions {
     pub density: Density,
     pub always_on_top: bool,
     pub open_sorted_by: OpenSort,
+    pub rail: RailMode,
+    pub resource_strip: StripMode,
+    /// The Details page's columns in order; empty: the page's own defaults. Ids this version does not know are ignored.
+    pub details_columns: Vec<ColumnPref>,
 }
 
 impl Default for TasksOptions {
@@ -48,6 +80,9 @@ impl Default for TasksOptions {
             density: Density::Standard,
             always_on_top: false,
             open_sorted_by: OpenSort::Auto,
+            rail: RailMode::Names,
+            resource_strip: StripMode::Auto,
+            details_columns: Vec::new(),
         }
     }
 }
@@ -64,6 +99,10 @@ const DENSITY: [(&str, Density); 2] = [("standard", Density::Standard), ("compac
 const DENSITY_NAMES: &[&str] = &["standard", "compact"];
 const SORT: [(&str, OpenSort); 3] = [("auto", OpenSort::Auto), ("cpu", OpenSort::Cpu), ("memory", OpenSort::Memory)];
 const SORT_NAMES: &[&str] = &["auto", "cpu", "memory"];
+const RAIL: [(&str, RailMode); 2] = [("names", RailMode::Names), ("icons", RailMode::Icons)];
+const RAIL_NAMES: &[&str] = &["names", "icons"];
+const STRIP: [(&str, StripMode); 3] = [("auto", StripMode::Auto), ("line", StripMode::Line), ("off", StripMode::Off)];
+const STRIP_NAMES: &[&str] = &["auto", "line", "off"];
 
 impl Options for TasksOptions {
     const VERSION: u16 = 1;
@@ -74,7 +113,16 @@ impl Options for TasksOptions {
     }
 
     fn known_keys() -> &'static [&'static str] {
-        &["version", "refresh", "density", "always_on_top", "open_sorted_by"]
+        &[
+            "version",
+            "refresh",
+            "density",
+            "always_on_top",
+            "open_sorted_by",
+            "rail",
+            "resource_strip",
+            "details_columns",
+        ]
     }
 
     /// Key by key: a wrong type is Problem::Type, an unknown string Problem::UnknownValue; the key keeps the last good
@@ -89,13 +137,16 @@ impl Options for TasksOptions {
             density: r.named("density", &DENSITY, DENSITY_NAMES).unwrap_or(base.density),
             always_on_top: r.bool("always_on_top").unwrap_or(base.always_on_top),
             open_sorted_by: r.named("open_sorted_by", &SORT, SORT_NAMES).unwrap_or(base.open_sorted_by),
+            rail: r.named("rail", &RAIL, RAIL_NAMES).unwrap_or(base.rail),
+            resource_strip: r.named("resource_strip", &STRIP, STRIP_NAMES).unwrap_or(base.resource_strip),
+            details_columns: r.columns("details_columns").unwrap_or(base.details_columns),
         };
         (out, errors)
     }
 
     fn to_template(&self) -> String {
         let mut s = String::from(Self::template_mark());
-        s.push_str("\n// Read when the window opens. The More menu writes the same keys.\n{\n  \"version\": 1,\n");
+        s.push_str("\n// Read when the window opens. The Settings menu writes the same keys.\n{\n  \"version\": 1,\n");
         s.push_str("  // How often the list refreshes: \"0.5\", \"1\", \"2\" or \"5\" seconds, or \"paused\".\n");
         s.push_str(&format!("  \"refresh\": \"{}\",\n", name_of(&REFRESH, self.refresh)));
         s.push_str("  // Row height: \"standard\" or \"compact\".\n");
@@ -103,7 +154,14 @@ impl Options for TasksOptions {
         s.push_str("  // Keep the window above other windows: true or false.\n");
         s.push_str(&format!("  \"always_on_top\": {},\n", self.always_on_top));
         s.push_str("  // The column the list opens sorted by: \"auto\", \"cpu\" or \"memory\".\n");
-        s.push_str(&format!("  \"open_sorted_by\": \"{}\"\n}}\n", name_of(&SORT, self.open_sorted_by)));
+        s.push_str(&format!("  \"open_sorted_by\": \"{}\",\n", name_of(&SORT, self.open_sorted_by)));
+        s.push_str("  // The left bar: \"names\" (pages with their names) or \"icons\" (icons only).\n");
+        s.push_str(&format!("  \"rail\": \"{}\",\n", name_of(&RAIL, self.rail)));
+        s.push_str("  // The resource strip above the list: \"auto\", \"line\" or \"off\".\n");
+        s.push_str(&format!("  \"resource_strip\": \"{}\",\n", name_of(&STRIP, self.resource_strip)));
+        s.push_str("  // The Details page's columns in order, each {\"id\", \"width\", \"visible\"};\n");
+        s.push_str("  // empty means the default columns.\n");
+        s.push_str(&format!("  \"details_columns\": {}\n}}\n", jsonc::js_block(&self.details_columns)));
         s
     }
 
@@ -142,6 +200,21 @@ impl Reader<'_> {
             self.error(key, Problem::UnknownValue { allowed });
         }
         found
+    }
+
+    /// A list of {id, width, visible}: an entry of the wrong shape is skipped, the key as a whole must be a list.
+    fn columns(&mut self, key: &str) -> Option<Vec<ColumnPref>> {
+        let raw = self.v.get(key)?;
+        let Some(list) = raw.as_array() else {
+            self.error(key, Problem::Type { expected: "a list of columns" });
+            return None;
+        };
+        Some(
+            list.iter()
+                .filter_map(|e| serde_json::from_value::<ColumnPref>(e.clone()).ok())
+                .take(MAX_COLUMN_PREFS)
+                .collect(),
+        )
     }
 
     fn bool(&mut self, key: &str) -> Option<bool> {
@@ -221,6 +294,12 @@ mod tests {
             density: Density::Compact,
             always_on_top: true,
             open_sorted_by: OpenSort::Memory,
+            rail: RailMode::Icons,
+            resource_strip: StripMode::Line,
+            details_columns: vec![
+                ColumnPref { id: "name".into(), width: 220, visible: true },
+                ColumnPref { id: "command_line".into(), width: 400, visible: false },
+            ],
         };
         let text = o.to_template();
         assert!(text.starts_with(TasksOptions::template_mark()));
@@ -248,6 +327,9 @@ mod tests {
                 o.density = Density::Compact;
                 o.always_on_top = true;
                 o.open_sorted_by = OpenSort::Cpu;
+                o.rail = RailMode::Icons;
+                o.resource_strip = StripMode::Off;
+                o.details_columns = vec![ColumnPref { id: "user".into(), width: 150, visible: true }];
             })
             .unwrap();
         let second = load(&paths);
@@ -257,13 +339,48 @@ mod tests {
                 refresh: Refresh::Five,
                 density: Density::Compact,
                 always_on_top: true,
-                open_sorted_by: OpenSort::Cpu
+                open_sorted_by: OpenSort::Cpu,
+                rail: RailMode::Icons,
+                resource_strip: StripMode::Off,
+                details_columns: vec![ColumnPref { id: "user".into(), width: 150, visible: true }],
             }
         );
         // No roaming folder: defaults, nothing written.
         let none = load(&Paths::default());
         assert_eq!(*none.get(), TasksOptions::default());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_bar_and_the_strip_read_their_names_and_refuse_others() {
+        let (o, errors) = parse_text("{\n  \"rail\": \"icons\",\n  \"resource_strip\": \"line\"\n}");
+        assert_eq!((o.rail, o.resource_strip), (RailMode::Icons, StripMode::Line));
+        assert!(errors.is_empty());
+        let (o, errors) = parse_text("{\n  \"rail\": \"wide\",\n  \"resource_strip\": 3\n}");
+        assert_eq!((o.rail, o.resource_strip), (RailMode::Names, StripMode::Auto), "the defaults stand");
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].path, "rail");
+        assert!(matches!(errors[0].problem, Problem::UnknownValue { .. }));
+        assert!(matches!(errors[1].problem, Problem::Type { .. }));
+    }
+
+    #[test]
+    fn the_details_columns_keep_their_order_and_skip_what_is_malformed() {
+        let text = "{\n  \"details_columns\": [\n    {\"id\": \"pid\", \"width\": 90, \"visible\": true},\n    \
+                    {\"id\": \"user\"},\n    {\"id\": \"a-column-of-a-later-version\", \"width\": 50, \"visible\": false},\n    \
+                    7\n  ]\n}";
+        let (o, errors) = parse_text(text);
+        assert!(errors.is_empty());
+        let ids: Vec<&str> = o.details_columns.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["pid", "a-column-of-a-later-version"],
+            "a wrong shape is skipped, an unknown id is kept as it is"
+        );
+        let (o, errors) = parse_text("{\n  \"details_columns\": \"all\"\n}");
+        assert!(o.details_columns.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].path, "details_columns");
     }
 
     #[test]

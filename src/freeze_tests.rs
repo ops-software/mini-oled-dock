@@ -76,6 +76,29 @@ fn agent_records_keep_their_signatures() {
     );
 }
 
+/// What the suite apps call to reach the dock (oled_sys::docklink), and the journal's close the entry points use.
+#[test]
+fn the_apps_link_and_the_journal_close_keep_their_signatures() {
+    use oled_sys::docklink::{self, SettingsPage};
+    let _a: fn() -> bool = docklink::dock_running;
+    let _b: fn(SettingsPage) -> bool = docklink::open_dock_settings;
+    let _c: fn(SettingsPage) -> usize = SettingsPage::wparam;
+    let _ = (SettingsPage::AsItIs, SettingsPage::Launcher, SettingsPage::Appearance);
+    let _: (u32, usize, usize, usize, &str, &str) = (
+        docklink::WM_DOCK_OPEN_SETTINGS,
+        docklink::SETTINGS_PAGE_AS_IT_IS,
+        docklink::SETTINGS_PAGE_LAUNCHER,
+        docklink::SETTINGS_PAGE_APPEARANCE,
+        docklink::DOCK_WINDOW_CLASS,
+        docklink::DOCK_EXE,
+    );
+    let _d: fn(
+        &mut oled_trust::journal::Journal,
+        &mut dyn oled_trust::journal::Sink,
+        u64,
+    ) -> Result<(), oled_trust::journal::OsErr> = oled_trust::journal::close;
+}
+
 #[test]
 fn autostart_action_table() {
     assert_eq!(crate::recover::autostart_action(false), AutostartAction::Proceed);

@@ -8,7 +8,9 @@ use files_engine::drives::DriveKind;
 use files_engine::icons::wants_item_icon;
 use files_engine::listing::WidePath;
 use files_engine::shell::images::{
-    allowed_with, attrs_allow_icon, folder_is_junction, junction_from, may_load_icon_from, run_with, OWN_ICON_EXTS,
+    allowed_kind_with, allowed_with, attrs_allow_icon, folder_is_junction, icon_allowed_with, junction_from,
+    link_icon_source, link_icon_with, may_load_icon_from, run_with, LinkFacts, LINK_EXT, LINK_ICON_SOURCES,
+    OWN_ICON_EXTS,
 };
 use oled_trust::frame::files::{Gen, ItemRef, ReqId};
 
@@ -277,21 +279,24 @@ fn no_image_under_a_short_alias_of_a_class_id_folder() {
 #[test]
 fn ui_asks_only_for_plain_local_own_icons() {
     let local = units(r"C:\made-up\x.exe");
-    for ext in ["exe", "ico", "scr", "cur", "ani"] {
+    // A shortcut is asked too: the host reads it without resolving it (link_icon_rules).
+    for ext in ["exe", "ico", "scr", "cur", "ani", "lnk"] {
         assert!(wants_item_icon(ext.as_bytes(), 0x20, &local), "{ext}");
     }
-    for ext in ["msc", "lnk", "url", "appref-ms", "txt", "pif", "scf", "searchconnector-ms", "theme", "cpl", ""] {
+    for ext in ["msc", "url", "appref-ms", "txt", "pif", "scf", "searchconnector-ms", "theme", "cpl", ""] {
         assert!(!wants_item_icon(ext.as_bytes(), 0x20, &local), "{ext}");
     }
     // The UI asks for a kind exactly when the host would load it.
-    for ext in ["exe", "ico", "scr", "cur", "ani", "lnk", "pif", "scf", "png", "dll"] {
+    for ext in ["exe", "ico", "scr", "cur", "ani", "lnk", "pif", "scf", "png", "dll", "url"] {
         let p = wide(&format!(r"C:\made-up\a.{ext}"));
         assert_eq!(
             wants_item_icon(ext.as_bytes(), 0x20, p.units()),
-            allowed_with(&p, false, kind, a_file, no_junction, as_given),
+            icon_allowed_with(&p, kind, a_file, no_junction, as_given),
             "{ext}"
         );
     }
+    assert!(!wants_item_icon(b"lnk", 0x420, &local), "a shortcut that is a link");
+    assert!(!wants_item_icon(b"lnk", 0x20, &units(r"\\server-made-up\share\x.lnk")), "a shared shortcut");
     assert!(!wants_item_icon(b"exe", 0x420, &local), "a link");
     assert!(!wants_item_icon(b"exe", 0x40_0420, &local), "a dehydrated file");
     assert!(!wants_item_icon(b"exe", 0x1020, &local), "offline");
@@ -576,4 +581,138 @@ fn a_linked_folder_on_disk_counts_as_a_junction() {
     assert!(folder_is_junction(&at("link")), "a folder that is a link");
     assert!(!folder_is_junction(&at("target")), "a plain folder");
     assert!(!folder_is_junction(&at(r"target\inner")), "a plain folder under it");
+}
+
+/// A shortcut's facts: its icon location and index, and its raw target.
+fn link(icon: &str, index: i32, target: &str) -> LinkFacts {
+    LinkFacts { icon: units(icon), index, target: units(target) }
+}
+
+/// No variable is set: the text as written.
+fn as_written(s: &[u16]) -> Vec<u16> {
+    s.to_vec()
+}
+
+/// The host's check of a shortcut's icon source, with the made-up drives and plain files.
+fn source_ok(p: &WidePath) -> bool {
+    allowed_kind_with(p, &LINK_ICON_SOURCES, kind, a_file, no_junction, as_given)
+}
+
+/// Runs link_icon_with over made-up facts: the location and index extracted from, if any.
+fn extracted(facts: Option<LinkFacts>, expand: impl Fn(&[u16]) -> Vec<u16>) -> Option<(String, i32)> {
+    let asked = RefCell::new(None);
+    let lnk = wide(r"C:\made-up\a.lnk");
+    let got = link_icon_with(
+        &lnk,
+        |_| facts,
+        expand,
+        source_ok,
+        |p, i| {
+            *asked.borrow_mut() = Some((p.to_string_lossy(), i));
+            None
+        },
+    );
+    assert!(got.is_none(), "the fake extracts nothing");
+    asked.into_inner()
+}
+
+/// A shortcut's icon comes only from a local file of a resource kind that passes the item checks: never from a share,
+/// a URL, a removable or network drive, a link kind, or nothing at all.
+#[test]
+fn link_icon_rules() {
+    let local = Some((r"C:\made-up\app.exe".to_string(), 3));
+    assert_eq!(extracted(Some(link(r"C:\made-up\app.exe", 3, "")), as_written), local, "a local icon location");
+    assert_eq!(
+        extracted(Some(link("", 7, r"C:\made-up\app.exe")), as_written),
+        Some((r"C:\made-up\app.exe".to_string(), 0)),
+        "no icon location: the target's own icon"
+    );
+    for icon in [
+        r"\\server-made-up\share\app.exe",
+        r"\\?\UNC\server-made-up\share\app.exe",
+        "http://host-made-up/app.ico",
+        "file:///C:/made-up/app.exe",
+        r"E:\made-up\app.exe",
+        r"Z:\made-up\app.exe",
+        r"C:\made-up\other.lnk",
+        r"C:\made-up\page.url",
+        r"C:\made-up\%UNSET%\app.exe",
+        r"\\.\C:\made-up\app.exe",
+        "app.exe",
+    ] {
+        assert_eq!(extracted(Some(link(icon, 0, "")), as_written), None, "{icon}");
+    }
+    assert_eq!(extracted(Some(link("", 0, r"C:\made-up\report.docx")), as_written), None, "a document target");
+    assert_eq!(extracted(Some(link("", 0, r"\\server-made-up\share\app.exe")), as_written), None, "a shared target");
+    assert_eq!(extracted(Some(link("", 0, "")), as_written), None, "a link that names nothing");
+    assert_eq!(extracted(None, as_written), None, "a link that cannot be read");
+    // Variables are expanded before the checks: to a local folder it loads, to a share it does not.
+    let to = |s: &'static str| move |_: &[u16]| units(s);
+    assert_eq!(
+        extracted(Some(link(r"%SystemRoot%\made-up.dll", 2, "")), to(r"C:\made-up\made-up.dll")),
+        Some((r"C:\made-up\made-up.dll".to_string(), 2))
+    );
+    assert_eq!(extracted(Some(link(r"%HOMESHARE%\a.ico", 0, "")), to(r"\\server-made-up\home\a.ico")), None);
+    // A folder above the location that is a junction, or a location that is itself a link, is refused.
+    let lnk = wide(r"C:\made-up\a.lnk");
+    let facts = || Some(link(r"C:\made-up\photos\app.exe", 0, ""));
+    let junction = |p: &WidePath| allowed_kind_with(p, &LINK_ICON_SOURCES, kind, a_file, |_| true, as_given);
+    let linked = |p: &WidePath| allowed_kind_with(p, &LINK_ICON_SOURCES, kind, |_| Some(0x420), no_junction, as_given);
+    for check in [junction, linked] {
+        let asked = Cell::new(false);
+        let _ = link_icon_with(
+            &lnk,
+            |_| facts(),
+            as_written,
+            check,
+            |_, _| {
+                asked.set(true);
+                None
+            },
+        );
+        assert!(!asked.get());
+    }
+}
+
+#[test]
+fn link_icon_source_prefers_the_icon_location() {
+    let src = link_icon_source(&link(r"C:\made-up\icons.dll", -12, r"C:\made-up\app.exe"), as_written);
+    assert_eq!(src.map(|(p, i)| (p.to_string_lossy(), i)), Some((r"C:\made-up\icons.dll".to_string(), -12)));
+}
+
+/// A shortcut itself passes the item checks of any item before it is read: local, fixed, plain, under plain folders.
+#[test]
+fn link_files_pass_the_item_checks_first() {
+    assert_eq!(LINK_EXT, "lnk");
+    assert_eq!(LINK_ICON_SOURCES, ["exe", "dll", "ico", "icl"], "a new source kind is a reviewed change");
+    assert!(icon_allowed_with(&wide(r"C:\made-up\a.lnk"), kind, a_file, no_junction, as_given));
+    assert!(icon_allowed_with(&wide(r"C:\made-up\A.LNK"), kind, a_file, no_junction, as_given));
+    for p in [r"E:\made-up\a.lnk", r"Z:\made-up\a.lnk", r"\\server-made-up\share\a.lnk", r"C:\made-up\a.lnk."] {
+        assert!(!icon_allowed_with(&wide(p), kind, a_file, no_junction, as_given), "{p}");
+    }
+    assert!(!icon_allowed_with(&wide(r"C:\made-up\a.lnk"), kind, |_| Some(0x420), no_junction, as_given), "a link");
+    assert!(!icon_allowed_with(&wide(r"C:\made-up\a.lnk"), kind, a_file, |_| true, as_given), "under a junction");
+    assert!(!icon_allowed_with(&wide(r"C:\made-up\a.lnk"), kind, a_folder, no_junction, as_given), "a folder");
+    assert!(!allowed_with(&wide(r"C:\made-up\a.lnk"), false, kind, a_file, no_junction, as_given), "not an own icon");
+}
+
+/// A shortcut is read from its bytes alone: the host never creates the shell's link object (whose path query binds an
+/// item-ID list to the namespace, which can load the namespace extension a file names) and never extracts an icon by
+/// name after a check by name (the file could be swapped in between).
+#[test]
+fn link_icons_never_bind_the_shell_namespace() {
+    let code = [
+        include_str!("../src/shell/images.rs"),
+        include_str!("../src/shell/images/lnk.rs"),
+        include_str!("../src/shell/images/iconres.rs"),
+        include_str!("../src/shell/images/pinned.rs"),
+    ]
+    .join("\n");
+    let lines = code.lines().filter(|l| !l.trim_start().starts_with("//"));
+    let code: String = lines.collect::<Vec<_>>().join("\n");
+    let banned =
+        ["ShellLink", "IPersistFile", "GetPath(", "Resolve(", "GetIDList", "SHDefExtractIcon", "ExtractIconEx"];
+    for b in banned {
+        assert!(!code.contains(b), "{b}");
+    }
 }

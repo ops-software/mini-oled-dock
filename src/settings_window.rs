@@ -63,8 +63,8 @@ use crate::render::Metrics;
 use crate::settings_pages::safety::{self, SafetyView};
 use crate::settings_pages::suite::{self, SuiteEdit, SuiteView};
 use crate::settings_pages::{
-    self, apply_edit, background_of, preset_index, rgb_to_hsv, same_rows, Action, Control, Ctx, Edit, Effect, Memory,
-    Page, Row,
+    self, accent_of, accent_preset_index, accent_refusal, apply_edit, background_of, preset_index, rgb_to_hsv,
+    same_rows, AccentView, Action, Control, Ctx, Edit, Effect, Memory, Page, Row, SwatchSet,
 };
 use crate::settings_view::{self, decode, hue_at, sv_at, BarPixels, Focus, Frame, Geometry, Hit, PART_HUE, PART_SV};
 use crate::shell_thread::{self, ShellRequest};
@@ -286,6 +286,12 @@ struct Win {
     tracking: bool,
     hsv: (f32, f32, f32),
     picker_open: bool,
+    /// The accent's picker is open (never together with the background's: they share `hsv` and the geometry).
+    accent_picker_open: bool,
+    /// Why the last custom accent was not saved.
+    accent_refusal: Option<oled_ui::theme::AccentRefusal>,
+    /// Windows high contrast was on when the window opened or the page changed.
+    high_contrast: bool,
     chooser_open: bool,
     tray: Vec<TrayRow>,
     screens: Vec<Screen>,
@@ -492,6 +498,12 @@ impl Win {
         Ctx {
             screens: &self.screens,
             picker_open: self.picker_open,
+            accent: AccentView {
+                picker_open: self.accent_picker_open,
+                refusal: self.accent_refusal,
+                pick: None,
+                high_contrast: self.high_contrast,
+            },
             chooser_open: self.chooser_open,
             tray: &self.tray,
             import: self.import,
@@ -619,7 +631,7 @@ impl Win {
     /// true while the colour picker is being dragged (its hsv must not be re-read from the colour).
     fn pressed_picker(&self) -> bool {
         let Some(Hit::Row(i, _)) = self.pressed.and_then(decode) else { return false };
-        self.dragging && matches!(self.rows.get(i).map(|r| &r.control), Some(Control::Picker))
+        self.dragging && matches!(self.rows.get(i).map(|r| &r.control), Some(Control::Picker(_)))
     }
 
     /// true if a press on `id` starts a drag: a slider track or a part of the picker.
@@ -627,7 +639,7 @@ impl Win {
         let Some(Hit::Row(i, Some(part))) = decode(id) else { return false };
         match self.rows.get(i).map(|r| &r.control) {
             Some(Control::Slider { .. }) => part == 0,
-            Some(Control::Picker) => part == PART_SV || part == PART_HUE,
+            Some(Control::Picker(_)) => part == PART_SV || part == PART_HUE,
             _ => false,
         }
     }
@@ -671,6 +683,14 @@ impl Win {
 
     /// A click on a setting: written at once and applied.
     fn save(&mut self, e: Edit) {
+        if let Edit::Accent(a) = e {
+            // A colour the apps would not draw is not written, the row says why.
+            self.accent_refusal = accent_refusal(a, config::get().background);
+            if self.accent_refusal.is_some() {
+                self.refresh();
+                return;
+            }
+        }
         if matches!(e, Edit::Choose(settings_pages::Setting::LauncherChord, _)) {
             // A new chord is written only while no other app holds it, as the offer in Start does.
             let probe = settings_pages::chord_to_probe(e, &config::get().launcher.chord);
@@ -692,7 +712,16 @@ impl Win {
         kill(self.hwnd, TIMER_SETTINGS_APPLY);
         post_apply();
         if let Edit::Background(bg) = e {
-            self.hsv = rgb_to_hsv(bg.rgb());
+            self.accent_refusal = None;
+            if !self.accent_picker_open {
+                self.hsv = rgb_to_hsv(bg.rgb());
+            }
+        }
+        if let Edit::Accent(a) = e {
+            self.accent_refusal = None;
+            if self.accent_picker_open {
+                self.hsv = rgb_to_hsv(a.rgb());
+            }
         }
         self.refresh();
     }
@@ -726,7 +755,7 @@ impl Win {
                     self.drag_edit(Edit::Slider(slider, v));
                 }
             }
-            Control::Picker if part == PART_SV || part == PART_HUE => {
+            Control::Picker(set) if part == PART_SV || part == PART_HUE => {
                 if part == PART_SV {
                     let (s, v) = sv_at(self.geo.sv, x, y);
                     self.hsv.1 = s;
@@ -734,9 +763,20 @@ impl Win {
                 } else {
                     self.hsv.0 = hue_at(self.geo.hue, x);
                 }
-                let bg = background_of(self.hsv);
-                if bg != config::get().background {
-                    self.drag_edit(Edit::Background(bg));
+                match set {
+                    SwatchSet::Background => {
+                        let bg = background_of(self.hsv);
+                        if bg != config::get().background {
+                            self.drag_edit(Edit::Background(bg));
+                        }
+                    }
+                    SwatchSet::Accent => {
+                        let a = accent_of(self.hsv);
+                        self.accent_refusal = accent_refusal(a, config::get().background);
+                        if self.accent_refusal.is_none() && a != config::get().accent {
+                            self.drag_edit(Edit::Accent(a));
+                        }
+                    }
                 }
             }
             _ => return,
@@ -762,8 +802,13 @@ impl Win {
         self.page = page;
         self.scroll = 0;
         self.chooser_open = false;
+        let accent = config::get().accent;
         self.picker_open = page == Page::Appearance && preset_index(bg).is_none();
-        self.hsv = rgb_to_hsv(bg.rgb());
+        self.accent_picker_open =
+            page == Page::Appearance && !self.picker_open && accent_preset_index(accent).is_none();
+        self.accent_refusal = None;
+        self.high_contrast = oled_ui::theme::SysOverlay::read().high_contrast.is_some();
+        self.hsv = if self.accent_picker_open { rgb_to_hsv(accent.rgb()) } else { rgb_to_hsv(bg.rgb()) };
         self.refresh();
     }
 
@@ -909,8 +954,15 @@ fn open_window(inst: HINSTANCE) -> Result<(), String> {
         pressed: None,
         dragging: false,
         tracking: false,
-        hsv: rgb_to_hsv(cfg.background.rgb()),
+        hsv: if preset_index(cfg.background).is_none() || accent_preset_index(cfg.accent).is_some() {
+            rgb_to_hsv(cfg.background.rgb())
+        } else {
+            rgb_to_hsv(cfg.accent.rgb())
+        },
         picker_open: preset_index(cfg.background).is_none(),
+        accent_picker_open: preset_index(cfg.background).is_some() && accent_preset_index(cfg.accent).is_none(),
+        accent_refusal: None,
+        high_contrast: oled_ui::theme::SysOverlay::read().high_contrast.is_some(),
         chooser_open: false,
         tray: Vec::new(),
         screens: crate::ui::screens(),
@@ -982,7 +1034,8 @@ pub fn on_config_changed() {
     let r = with_win(|w| {
         let bg = config::get().background;
         if !w.pressed_picker() {
-            w.hsv = rgb_to_hsv(bg.rgb());
+            let colour = if w.accent_picker_open { config::get().accent.rgb() } else { bg.rgb() };
+            w.hsv = rgb_to_hsv(colour);
         }
         w.refresh();
         (w.hwnd, bg)
@@ -1030,9 +1083,26 @@ fn run_effect(e: Effect) {
         Effect::Save(edit) => {
             with_win(|w| w.save(edit));
         }
-        Effect::TogglePicker => {
+        Effect::TogglePicker(set) => {
             with_win(|w| {
-                w.picker_open = !w.picker_open;
+                // One picker at a time: they share the drag state and the geometry.
+                let cfg = config::get();
+                match set {
+                    SwatchSet::Background => {
+                        w.picker_open = !w.picker_open;
+                        w.accent_picker_open &= !w.picker_open;
+                    }
+                    SwatchSet::Accent => {
+                        w.accent_picker_open = !w.accent_picker_open;
+                        w.picker_open &= !w.accent_picker_open;
+                    }
+                }
+                w.accent_refusal = None;
+                if w.accent_picker_open {
+                    w.hsv = rgb_to_hsv(cfg.accent.rgb());
+                } else if w.picker_open {
+                    w.hsv = rgb_to_hsv(cfg.background.rgb());
+                }
                 w.refresh();
             });
         }

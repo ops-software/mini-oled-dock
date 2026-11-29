@@ -252,7 +252,7 @@ fn g7_values_are_pinned() {
     assert_eq!(value("files.menu_draw_ms"), 16.0);
     assert_eq!(value("files.instance_forward_ms"), 5.0);
     assert_eq!(value("files.ui_heap_100k_bytes"), 10.0 * MIB);
-    assert_eq!(value("golden.files_bytes"), 16.0 * MIB);
+    assert_eq!(value("golden.files_bytes"), 42.0 * MIB);
     assert_eq!(value("wakeups.files_ui_idle"), 0.0);
     assert_eq!(value("private.files_linger"), 5.0 * MIB);
     assert_eq!(value("wakeups.files_linger"), 0.0);
@@ -264,7 +264,7 @@ fn g7_values_are_pinned() {
     assert_eq!(value("tasks.chord_visible_ms"), 300.0);
     assert_eq!(value("bench.tasks_ui_tick_us"), 1400.0);
     assert_eq!(value("bench.tasks_search_key_us"), 2000.0);
-    assert_eq!(value("golden.bytes"), 32.0 * MIB);
+    assert_eq!(value("golden.bytes"), 45.0 * MIB);
 }
 
 #[test]

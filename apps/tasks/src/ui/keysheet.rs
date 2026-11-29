@@ -17,9 +17,9 @@ const RANGE: char = '–';
 /// The piece that stands for the Menu key (a word, not a chord).
 const MENU_KEY: &str = "@menu";
 
-/// The chords of each row of the map, in the order of the strings keys.row_1 to keys.row_21.
-const ROWS: [&[&str]; 21] = [
-    &["Ctrl+1", "Ctrl+Tab", "Ctrl+Shift+Tab"],
+/// The chords of each row of the map, in the order of the strings keys.row_1 to keys.row_23.
+const ROWS: [&[&str]; 24] = [
+    &["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+Tab", "Ctrl+Shift+Tab"],
     &["Tab", "Shift+Tab"],
     &["F6", "Shift+F6"],
     &["Ctrl+F", "/"],
@@ -40,9 +40,12 @@ const ROWS: [&[&str]; 21] = [
     &["Left", "Right", "Enter"],
     &["Esc"],
     &["Ctrl+W", "Alt+F4"],
+    &["Ctrl+B"],
+    &["Ctrl+C"],
+    &["Ctrl+N"],
 ];
 
-const TEXTS: [oled_sys::i18n::S; 21] = [
+const TEXTS: [oled_sys::i18n::S; 24] = [
     k::TASKS_KEYS_ROW_1,
     k::TASKS_KEYS_ROW_2,
     k::TASKS_KEYS_ROW_3,
@@ -64,6 +67,9 @@ const TEXTS: [oled_sys::i18n::S; 21] = [
     k::TASKS_KEYS_ROW_19,
     k::TASKS_KEYS_ROW_20,
     k::TASKS_KEYS_ROW_21,
+    k::TASKS_KEYS_ROW_22,
+    k::TASKS_KEYS_ROW_23,
+    k::TASKS_KEYS_ROW_24,
 ];
 
 /// The keys of one row as the sheet shows them.
@@ -118,7 +124,7 @@ mod tests {
     fn every_row_has_its_keys_and_its_words() {
         for lang in [UiLang::EN, UiLang::IT] {
             let lines = lines(lang);
-            assert_eq!(lines.len(), 21);
+            assert_eq!(lines.len(), 24);
             for (i, l) in lines.iter().enumerate() {
                 let (keys, text) = l.split_once(": ").unwrap_or_else(|| panic!("row {i}: {l}"));
                 assert!(!keys.is_empty() && !text.is_empty(), "row {i}: {l}");

@@ -264,6 +264,12 @@ impl Background {
         if t.eq_ignore_ascii_case("dark") {
             return Some(Background::DARK);
         }
+        Background::parse_hex(t)
+    }
+
+    /// Parses "#RRGGBB" / "RRGGBB" / "#RGB" (any case).
+    fn parse_hex(t: &str) -> Option<Background> {
+        let t = t.trim();
         let h = t.strip_prefix('#').unwrap_or(t);
         if !h.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
@@ -290,6 +296,61 @@ impl<'de> Deserialize<'de> for Background {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         Ok(Background::parse(&s).unwrap_or_default())
+    }
+}
+
+/// Accent colour of the suite apps (Tasks and Folio), 0xRRGGBB. Written as "#RRGGBB". White is the default and means
+/// "no accent": the projection writes it as an absent accent. An unreadable value is an error of its key alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Accent(pub u32);
+
+impl Default for Accent {
+    fn default() -> Self {
+        Accent::WHITE
+    }
+}
+
+impl Accent {
+    /// White, the default.
+    pub const WHITE: Accent = Accent(0xFF_FFFF);
+
+    /// The colour, not premultiplied.
+    pub fn rgb(self) -> (u32, u32, u32) {
+        ((self.0 >> 16) & 255, (self.0 >> 8) & 255, self.0 & 255)
+    }
+
+    /// "#RRGGBB" (upper case).
+    pub fn hex(self) -> String {
+        format!("#{:06X}", self.0 & 0xFF_FFFF)
+    }
+
+    /// Parses "#RRGGBB" / "RRGGBB" / "#RGB" (any case).
+    pub fn parse(s: &str) -> Option<Accent> {
+        Background::parse_hex(s).map(|b| Accent(b.0))
+    }
+
+    /// The colour as the theme file spells it.
+    pub fn theme_rgb(self) -> oled_config::theme::Rgb {
+        let (r, g, b) = self.rgb();
+        oled_config::theme::Rgb(r as u8, g as u8, b as u8)
+    }
+
+    /// The accent of a theme colour.
+    pub fn from_theme(c: oled_config::theme::Rgb) -> Accent {
+        Accent(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2))
+    }
+}
+
+impl Serialize for Accent {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Accent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Accent::parse(&s).ok_or_else(|| serde::de::Error::custom("expected a colour as #RRGGBB"))
     }
 }
 
@@ -763,6 +824,10 @@ impl Kind for BatteryShow {
 }
 
 impl Kind for Background {
+    const KIND: ValueType = ValueType::Color;
+}
+
+impl Kind for Accent {
     const KIND: ValueType = ValueType::Color;
 }
 
@@ -1776,6 +1841,34 @@ options! {
                 glyph: "drop_shape",
                 keywords: &[],
                 range: Some(Range { min: 0, max: 100, step: 1, unit: Unit::Percent }),
+                scope: Scope::Global,
+                profileable: false,
+                visible_when: None,
+                cost: None,
+                takeover: None,
+            },
+        },
+        /// Accent colour of Tasks and Folio ("#RRGGBB"; white is the default and means no accent).
+        pub accent: Accent = Accent::WHITE => {
+            json: "accent",
+            slot: 60,
+            fmt: Js,
+            gap: true,
+            guide: "Accent colour of Tasks and Folio as a hex code, #RRGGBB (default #FFFFFF, white: no accent).\n\
+                 It marks where you are, what you chose and the keyboard focus. A colour that is too dark for the\n\
+                 background, or too close to the attention orange or the danger red, is not used (white is).",
+            since: 1,
+            reason: "One accent for the suite's apps, white unless chosen.",
+            ui: Some {
+                page: PageId("appearance"),
+                section: SecId("colour"),
+                order: 3,
+                control: Control::Swatches,
+                label: || t(k::SETTINGS_PAGES_ACCENT),
+                help: || t(k::SETTINGS_PAGES_ACCENT_HELP),
+                glyph: "window_shape",
+                keywords: &[],
+                range: None,
                 scope: Scope::Global,
                 profileable: false,
                 visible_when: None,

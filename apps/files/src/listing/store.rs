@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 
 use super::arena::{fold_eq, fold_hash, ExtTable, NameArena, ENTRY_CHUNK};
 use super::diff::Diff;
-use super::filter::{FilterQuery, Needle};
+use super::filter::{family_of, FilterQuery, Needle, ViewFilter};
 use super::sort::{rec_cmp, rec_of, sort_recs, GroupBy, Rec, SortDir, SortDone, SortJob, SortKey, ATTR_DIR};
 use super::types::{Batch, Entry, EntryId, EnumError, RawEntry};
 use super::{Gen, WidePath};
@@ -89,6 +89,9 @@ pub struct EntryStore {
     key: SortKey,
     sdir: SortDir,
     vis: Visibility,
+    /// What the open folder is narrowed to (the search and the families), and the search's prepared query.
+    view: ViewFilter,
+    view_needle: Option<Needle>,
     /// Bumped by everything that makes an outstanding SortJob stale (a new sort, visibility, compaction).
     sort_gen: u64,
     /// A SortJob has been made and not yet adopted: changes are listed in `changed`.
@@ -117,6 +120,8 @@ impl EntryStore {
             key: SortKey::Name,
             sdir: SortDir::Asc,
             vis: Visibility::default(),
+            view: ViewFilter::default(),
+            view_needle: None,
             sort_gen: 0,
             job_out: AtomicBool::new(false),
             changed: Vec::new(),
@@ -165,6 +170,28 @@ impl EntryStore {
         self.job_out.store(false, Atomic::Relaxed);
         self.changed.clear();
         self.full_sort();
+    }
+
+    /// Narrows the order to the entries whose name holds the query and whose family is in the set (the options'
+    /// visibility still applies first).
+    pub fn set_view_filter(&mut self, v: ViewFilter) {
+        if v == self.view {
+            return;
+        }
+        self.view_needle = (!v.query.is_empty()).then(|| Needle::new(&FilterQuery { text: v.query.clone() }));
+        self.view = v;
+        self.sort_gen += 1;
+        self.job_out.store(false, Atomic::Relaxed);
+        self.changed.clear();
+        self.full_sort();
+    }
+
+    /// The entries the options' visibility lets through, whatever the view filter says: what the filter narrows.
+    pub fn unfiltered_len(&self) -> u32 {
+        if !self.view.is_active() {
+            return self.order.0.len() as u32;
+        }
+        (0..self.total).filter(|i| self.live_entry(EntryId(*i)).is_some_and(|e| self.visible_base(e))).count() as u32
     }
 
     pub fn sort(&mut self, key: SortKey, dir: SortDir, group: GroupBy) -> &Permutation {
@@ -402,9 +429,24 @@ impl EntryStore {
     }
 
     fn visible(&self, e: &Entry) -> bool {
+        self.visible_base(e) && (!self.view.is_active() || self.passes_view(e))
+    }
+
+    fn visible_base(&self, e: &Entry) -> bool {
         let hidden = e.attrs & ATTR_HIDDEN != 0;
         let system = e.attrs & ATTR_SYSTEM != 0;
         (!hidden || self.vis.hidden) && !(hidden && system && !self.vis.protected_system)
+    }
+
+    /// The view filter's verdict on an entry: its name holds the query and its family is in the set.
+    fn passes_view(&self, e: &Entry) -> bool {
+        if let Some(needle) = &self.view_needle {
+            if !self.arena.get(e.name_off, e.name_len).is_some_and(|n| needle.matches(n)) {
+                return false;
+            }
+        }
+        self.view.families.is_empty()
+            || self.view.families.passes(family_of(e.attrs & ATTR_DIR != 0, self.exts.text(e.ext)))
     }
 
     fn desc(&self) -> bool {

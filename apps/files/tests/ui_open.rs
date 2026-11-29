@@ -10,6 +10,7 @@ use files_engine::shell_client::{FallbackWhy, HostState, ShellReply};
 use files_engine::status;
 use files_engine::window::{FilesScreen, Shared};
 use oled_trust::frame::files::{CallKind, ItemRef, Location, Pixels, ReqId, ShellEvt, ShellReq, Verb};
+use oled_ui::art::{Art, Family};
 use oled_ui::harness::Harness;
 use oled_ui::host::AppMsg;
 use oled_ui::model::{CellOut, ColId, ListModel, TableModel};
@@ -85,13 +86,21 @@ impl Win {
             .collect()
     }
 
-    /// The pixels the row's icon slot holds now; None when the row shows no icon yet.
+    /// The pixels of the Windows icon the row shows now (its own or its class's); None while it draws our art.
     fn row_icon(&self, row: usize) -> Option<Vec<u32>> {
         let m: &FilesTable = self.fs().tabs().active().table.model();
         let mut out = CellOut::default();
         m.cell(row, ColId(ColKind::Name as u16), &mut out);
-        let icon = out.icon?;
+        let icon = out.icon.expect("a row is never bare");
+        if m.art_of(row).is_some() {
+            return None;
+        }
         m.icon(icon, 16).map(|b| b.pixels.clone())
+    }
+
+    /// The art the row draws now; None once a Windows icon has arrived.
+    fn row_art(&self, row: usize) -> Option<Art> {
+        self.fs().tabs().active().table.model().art_of(row)
     }
 }
 
@@ -317,18 +326,26 @@ fn open_never_blocks() {
 
 #[test]
 fn class_icon_pending_then_ready_repaints_rows() {
-    let mut w = folder_window();
-    let txt_row = 2;
-    assert!(w.row_icon(txt_row).is_none(), "the generic slot waits for its icon");
+    let f = Fakes::new();
+    f.enumr.queue(&wp(ROOT), fakes::listing(&[("readings.bin", false, 10, day(1)), ("notes.txt", false, 10, day(1))]));
+    let mut w = window_over(f, ROOT);
+    w.h.advance(1_000);
+    w.pump();
+    let row = |name: &str| (0..w.rows()).find(|r| ListModel::label(w.fs().tabs().active().table.model(), *r) == name);
+    let (bin_row, txt_row) = (row("readings.bin").unwrap(), row("notes.txt").unwrap());
+    assert_eq!(w.row_art(bin_row), Some(Art::FileGeneric), "the generic page while the class icon is pending");
     // The real order: the wake runs while the icon is still pending, then the Bump drain_engines posts.
     w.h.send(Box::new(Msg::EnginesWake));
+    w.f.icons.set_icon(b"bin");
     w.f.icons.set_icon(b"txt");
     w.h.send(Box::new(Msg::Fwd(Fwd::Bump)));
     w.h.advance(5_000);
     w.h.render();
-    assert!(w.row_icon(txt_row).is_some(), "the rows show the icon once it is Ready");
+    assert!(w.row_icon(bin_row).is_some(), "the rows show the icon once it is Ready");
+    assert_eq!(w.row_art(txt_row), Some(Art::File(Family::Text)), "a family keeps its art");
     let noted = w.f.icons.noted();
-    assert!(noted.iter().any(|e| &**e == b"txt".as_slice()), "{noted:?}");
+    assert!(noted.iter().any(|e| &**e == b"bin".as_slice()), "{noted:?}");
+    assert!(!noted.iter().any(|e| &**e == b"txt".as_slice()), "a family's class icon is never asked: {noted:?}");
 }
 
 #[test]
@@ -394,15 +411,15 @@ fn per_item_requested_for_visible_rows_only() {
     let items = &reqs[0].2;
     // The folder sorts first and is customised; the exe, lnk and url rows are visible; the late exe is not.
     assert!(items.contains(&path("a-tool.exe")), "{items:?}");
+    // A local shortcut is asked: the host reads it without resolving it and loads only a local icon location.
+    assert!(items.contains(&path("b-link.lnk")), "{items:?}");
     assert!(!items.contains(&path("c-notes.txt")) && !items.contains(&path("z-late.exe")), "{items:?}");
-    // What names an icon location outside itself (shortcuts, desktop.ini folders) is never sent: the shell would
-    // resolve and load that location, which can be a remote one.
-    for name in
-        ["b-link.lnk", "d-site.url", "y-folder", "b2-console.msc", "b3-app.appref-ms", "b4-symlink.exe", "b5-cloud.exe"]
-    {
+    // What names an icon location the shell would resolve and load (other link kinds, desktop.ini folders), a link and
+    // a dehydrated file are never sent: that location can be a remote one.
+    for name in ["d-site.url", "y-folder", "b2-console.msc", "b3-app.appref-ms", "b4-symlink.exe", "b5-cloud.exe"] {
         assert!(!items.contains(&path(name)), "{name} must keep its class or folder icon: {items:?}");
     }
-    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(reqs[0].3, 16, "the kit's icon size at 96 dpi");
     // Asking again with nothing new on screen sends nothing.
     w.h.key("Down");
@@ -442,6 +459,7 @@ fn per_item_reply_sets_the_row_icon() {
     let mut w = exe_window(60);
     let (req, gen, items, _) = w.icon_reqs().remove(0);
     assert!(w.row_icon(0).is_none());
+    assert_eq!(w.row_art(0), Some(Art::Program), "a program draws the program art until its icon comes");
     w.f.shell.reply(icon_evt(req, gen, 0, 200));
     w.f.shell.reply(ShellReply::Evt(ShellEvt::ReqDone { req }));
     w.pump();
@@ -449,6 +467,7 @@ fn per_item_reply_sets_the_row_icon() {
     let px = w.row_icon(0).expect("the row shows its own icon");
     assert_eq!(px[0], 0xFF00_00C8, "premultiplied 0xAARRGGBB of the reply");
     assert!(w.row_icon(1).is_none(), "the other rows keep waiting");
+    assert_eq!(w.row_art(1), Some(Art::Program));
     // A finished request is not asked for again.
     w.h.key("Down");
     assert_eq!(w.icon_reqs().len(), 1);

@@ -65,10 +65,19 @@ const MUTATION_ALLOWED: [&str; 5] = [
     "examples/files_faultext/lib.rs",
 ];
 
-/// The files that may also open a file handle with CreateFileW: the change watcher, icons.bin's reader, the pipe and
-/// the hand-off's folder pin.
-const CREATE_FILE_ALLOWED: [&str; 5] =
-    ["src/watch/iocp.rs", "src/decor/iconsbin.rs", "src/host/named.rs", "src/ops_client.rs", "src/instance.rs"];
+/// The files that may also open a file handle with CreateFileW: the change watcher, icons.bin's reader, the pipe, the
+/// hand-off's folder pin, the shell host's pinned icon sources (read only; its tests hold a writer's handle) and the ops
+/// host's look at an item before an operation (its real path and whether the user's rights allow the operation; the
+/// handle is closed unused).
+const CREATE_FILE_ALLOWED: [&str; 7] = [
+    "src/watch/iocp.rs",
+    "src/decor/iconsbin.rs",
+    "src/host/named.rs",
+    "src/ops_client.rs",
+    "src/instance.rs",
+    "src/shell/images/pinned.rs",
+    "src/ops/places.rs",
+];
 
 /// Calls that create, change, move or delete a file. The Win32 names are stems, so every variant matches too (A and
 /// W, Ex, WithProgress, 2, FromApp, Transacted); GetFileAttributesW does not match the SetFileAttributes stem.
@@ -707,5 +716,49 @@ fn real_folders_only_on_the_start_path() {
     ));
     files.extend(rust_sources().into_iter().filter(|(p, _)| p.starts_with("tests/")));
     let all: Vec<String> = files.iter().flat_map(|(p, t)| real_folder_violations(p, t)).collect();
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+// ---- The system clipboard: the window reaches it only through the kit, a test only in the disposable job ---------
+
+/// Calls that open, write or empty the system clipboard (Win32 and OLE).
+const CLIPBOARD_CALLS: [&str; 5] =
+    ["OpenClipboard", "SetClipboardData", "EmptyClipboard", "OleSetClipboard", "OleFlushClipboard"];
+
+/// Every source but the disposable tests, which place files on the clipboard the way File Explorer does on the CI's
+/// throwaway runner: the window uses the kit's clipboard (EventCx::clipboard), the other tests the Harness's fake.
+fn clipboard_violations(path: &str, text: &str) -> Vec<String> {
+    if path.starts_with("tests/disposable_") {
+        return Vec::new();
+    }
+    let mut v = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if is_comment(line) {
+            continue;
+        }
+        for t in CLIPBOARD_CALLS {
+            if line.contains(t) {
+                v.push(format!("{path}:{}: {t} reaches the system clipboard", n + 1));
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn no_test_and_no_window_code_touches_the_system_clipboard() {
+    for s in [
+        "unsafe { OpenClipboard(Some(hwnd)) }",
+        "SetClipboardData(CF_HDROP.0.into(), Some(h))",
+        "let _ = EmptyClipboard();",
+        "OleSetClipboard(&data)",
+        "OleFlushClipboard()",
+    ] {
+        assert_eq!(clipboard_violations("tests/paste.rs", s).len(), 1, "not caught: {s}");
+        assert!(clipboard_violations("tests/disposable_paste.rs", s).is_empty(), "the disposable job may: {s}");
+    }
+    assert!(clipboard_violations("src/clip_files.rs", "cx.clipboard().set_files(&paths, effect)").is_empty());
+    assert!(clipboard_violations("tests/paste.rs", "// OpenClipboard is never called").is_empty());
+    let all = scan(clipboard_violations);
     assert!(all.is_empty(), "{all:#?}");
 }

@@ -26,7 +26,3 @@ Table "A hundred thousand files" [focusable] 0 of 100000
   Row "item 20.txt" [focusable] 21 of 100000
   Row "item 21.txt" [focusable] 22 of 100000
   Row "item 22.txt" [focusable] 23 of 100000
-  Row "item 23.txt" [focusable] 24 of 100000
-  Row "item 24.txt" [focusable] 25 of 100000
-  Row "item 25.txt" [focusable] 26 of 100000
-  Row "item 26.txt" [focusable] 27 of 100000

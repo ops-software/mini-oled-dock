@@ -174,6 +174,66 @@ fn widget_signatures<'a>() {
     let _f: fn(&mut Button, bool) = Button::set_enabled;
     let _f: fn(&mut Button, bool) = Button::set_busy;
     let _f: fn(&Button) -> NodeId = Button::node_id;
+    // ---- the click language: more kinds, glyph, chevron, states, tip
+    let _e = [
+        ButtonKind::Dialog,
+        ButtonKind::Plate,
+        ButtonKind::Command,
+        ButtonKind::Menu,
+        ButtonKind::Destructive,
+        ButtonKind::Toggle,
+    ];
+    let _e = [ButtonShow::Live, ButtonShow::Hover, ButtonShow::Pressed, ButtonShow::Open, ButtonShow::Focus];
+    let _f: fn(Button, Glyph) -> Button = Button::with_glyph;
+    let _f: fn(Button) -> Button = Button::with_chevron;
+    let _f: fn(&mut Button, Option<Text>) = Button::set_tip;
+    let _f: fn(&mut Button, bool) = Button::set_danger;
+    let _f: fn(&mut Button, bool) = Button::set_on;
+    let _f: fn(&mut Button, bool) = Button::set_open;
+    let _f: fn(&mut Button, ButtonShow) = Button::show;
+    // ---- the command bar and band
+    let _e = [Fold::Never, Fold::Rank(1)];
+    let _e = [BarStyle::Bar, BarStyle::Band];
+    let _f: fn(CommandId, Glyph, Text, ButtonKind) -> CommandItem = CommandItem::new;
+    let _f: fn(CommandItem, Text) -> CommandItem = CommandItem::tip;
+    let _f: fn(CommandItem, Text) -> CommandItem = CommandItem::shortcut;
+    let _f: fn(CommandItem, u8) -> CommandItem = CommandItem::fold;
+    let _f: fn(CommandItem, Vec<MenuItem>) -> CommandItem = CommandItem::with_menu;
+    let _f: fn(CommandItem, bool) -> CommandItem = CommandItem::enabled;
+    let _f: fn(CommandItem, bool) -> CommandItem = CommandItem::on;
+    let _e = [BarEntry::Separator, BarEntry::Spacer, BarEntry::More];
+    let _s = BandSelection { glyph: Glyph::Window, name: Cow::Borrowed("Ember"), count: None };
+    let _e = [
+        CommandBarOut::Command(CommandId(1)),
+        CommandBarOut::OpenMenu(CommandId(1), RectP::default()),
+        CommandBarOut::OpenMore(RectP::default()),
+    ];
+    let _f: fn(WidgetId, BarStyle, Vec<BarEntry>) -> CommandBar = CommandBar::new;
+    let _f: fn(&mut CommandBar, Text) = CommandBar::set_name;
+    let _f: fn(&mut CommandBar, Option<BandSelection>) = CommandBar::set_selection;
+    let _f: fn(&mut CommandBar, Option<Text>) = CommandBar::set_empty_text;
+    let _f: fn(&mut CommandBar, bool) = CommandBar::set_rule;
+    let _f: fn(&mut CommandBar, Option<CommandId>) = CommandBar::set_open;
+    let _f: fn(&mut CommandBar, bool) = CommandBar::set_more_open;
+    let _f: fn(&mut CommandBar, Option<CommandId>, ButtonShow) = CommandBar::show;
+    let _f: fn(&mut CommandBar, CommandId, bool) = CommandBar::set_enabled;
+    let _f: fn(&mut CommandBar, CommandId, bool) = CommandBar::set_on;
+    let _f: fn(&mut CommandBar, CommandId, Text) = CommandBar::set_tip;
+    let _f: fn(&mut CommandBar, CommandId, Text) = CommandBar::set_label;
+    let _f: fn(&CommandBar) -> Vec<CommandId> = CommandBar::visible;
+    let _f: fn(&CommandBar) -> Vec<CommandId> = CommandBar::folded_ids;
+    let _f: fn(&CommandBar, Vec<MenuItem>) -> Vec<MenuItem> = CommandBar::more_menu;
+    let _f: fn(&CommandBar, CommandId) -> Option<NodeId> = CommandBar::node_of;
+    let _f: fn(&CommandBar) -> Option<NodeId> = CommandBar::more_node;
+    let _f: fn(&CommandBar, CommandId) -> Option<RectP> = CommandBar::rect_of;
+    let _f: fn(&CommandBar) -> usize = CommandBar::separators;
+    let _w: Option<&dyn Widget<Out = CommandBarOut>> = None::<&CommandBar>.map(|b| b as _);
+    // ---- the text link
+    let _f: fn(WidgetId, Text) -> TextLink = TextLink::new;
+    let _f: fn(&mut TextLink, Text) = TextLink::set_label;
+    let _f: fn(&mut TextLink, Option<Text>) = TextLink::set_tip;
+    let _f: fn(&mut TextLink, ButtonShow) = TextLink::show;
+    let _w: Option<&dyn Widget<Out = ButtonOut>> = None::<&TextLink>.map(|b| b as _);
     let _w: Option<&dyn Widget<Out = ButtonOut>> = None::<&Button>.map(|b| b as _);
     let _f: fn(WidgetId, Glyph, Text) -> IconButton = IconButton::new;
     let _f: fn(&mut IconButton, Option<bool>) = IconButton::set_toggled;

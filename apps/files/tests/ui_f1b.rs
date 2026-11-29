@@ -14,7 +14,7 @@ use oled_ui::model::ListModel;
 use oled_ui::{CaptionHit, PointP, Scale, SizeL, Tokens, UiLang};
 
 /// The tab row the harness gives a system-caption window (TAB_ROW_H).
-const ROW_H: i32 = 36;
+const ROW_H: i32 = 38;
 const DIR: &str = r"C:\mod-made-up\reports";
 
 fn wp(s: &str) -> WidePath {
@@ -106,10 +106,10 @@ fn strip_and_row_geometry() {
         let beta = c.beta.expect("the Beta label while the stage is beta");
         assert_eq!(beta.r, b.l - px(12), "{dpi}");
         assert!(c.tabs.r <= beta.l && c.tabs.l == 0 && c.tabs.h() == px(40), "{dpi}: {c:?}");
-        // System: Windows' caption stays; the row is 36 px, no label, no buttons.
+        // System: Windows' caption stays; the row is 38 px, no label, no buttons.
         let s = chrome::rects(Caption::System, w, sc);
-        assert_eq!(s.strip, oled_ui::RectP::wh(0, 0, w, px(36)), "{dpi}");
-        assert_eq!((s.tabs, s.beta, s.buttons, s.below), (s.strip, None, None, px(36)), "{dpi}");
+        assert_eq!(s.strip, oled_ui::RectP::wh(0, 0, w, px(38)), "{dpi}");
+        assert_eq!((s.tabs, s.beta, s.buttons, s.below), (s.strip, None, None, px(38)), "{dpi}");
     }
 }
 

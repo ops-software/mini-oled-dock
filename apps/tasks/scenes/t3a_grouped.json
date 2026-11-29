@@ -441,6 +441,14 @@
    "display": "DHCP Client"
   }
  ],
+ "icons": {
+  "explorer-id": "#E3B341",
+  "orbit-id": "#8A5BE0",
+  "ember-id": "#E4572E",
+  "calc-id": "#4EA4E8",
+  "c:\\program files\\syncer\\syncer.exe": "#2EA0D8",
+  "c:\\tools\\notes.exe": "pending"
+ },
  "names": {
   "explorer-id": "File Explorer",
   "orbit-id": "Orbit",

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use oled_config::theme::{self, Lang, Preset, Rgb, ThemeFile};
 
-use crate::config::{Config, Language};
+use crate::config::{Accent, Config, Language};
 
 /// The `writer` field of the file.
 fn writer_name() -> String {
@@ -36,6 +36,10 @@ pub fn project(c: &Config, generation: u64) -> ThemeFile {
     if (r, g, b) != (0, 0, 0) {
         t.look.preset = Preset::Custom;
         t.look.seed.bg = Rgb(r as u8, g as u8, b as u8);
+    }
+    // White is "no accent": the file of everyone on the default stays as it was.
+    if c.accent != Accent::WHITE {
+        t.look.seed.accent = Some(c.accent.theme_rgb());
     }
     // Popups follow the bar opacity.
     t.look.knobs.bar_opacity = c.bar_opacity;
@@ -279,6 +283,17 @@ mod tests {
         let want = ThemeFile { generation: 7, writer: writer_name(), ..ThemeFile::default() };
         assert_eq!(project(&Config::default(), 7), want);
         assert!(want.writer.starts_with("mini-oled-dock "));
+    }
+
+    #[test]
+    fn project_writes_the_accent_only_when_it_is_not_white() {
+        assert_eq!(project(&Config::default(), 1).look.seed.accent, None);
+        let white = Config { accent: Accent::WHITE, ..Config::default() };
+        assert_eq!(project(&white, 1).look.seed.accent, None);
+        let c = Config { accent: Accent(0xB4A2FF), ..Config::default() };
+        assert_eq!(project(&c, 1).look.seed.accent, Some(Rgb(0xB4, 0xA2, 0xFF)));
+        // The bar's own colour is not touched by it.
+        assert_eq!(project(&c, 1).look.seed.bg, Rgb(0, 0, 0));
     }
 
     #[test]

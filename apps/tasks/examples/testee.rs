@@ -4,6 +4,7 @@
 //! testee --alloc <MiB> [--secs N]         commits and touches the pages
 //! testee --hang-after <ms> [--secs N]     a plain window that pumps for ms, then stops pumping
 //! testee --tree <depth> [--secs N]        one child of itself per level, without a window
+//! testee --idle [--secs N]                nothing at all, without a window: a child whose priority tests change
 //!
 //! Every mode ends after N seconds (default 60, at most 300) and when its parent is gone.
 use std::time::{Duration, Instant};
@@ -18,6 +19,7 @@ enum Mode {
     Alloc(u64),
     HangAfter(u64),
     Tree(u32),
+    Idle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +50,13 @@ fn parse_args(args: &[String]) -> Result<Args, ArgError> {
     while i < args.len() {
         let flag = args[i].as_str();
         let value = args.get(i + 1);
+        // Every flag takes a value but --idle.
+        let mut step = 2;
         let parsed = match flag {
+            "--idle" => {
+                step = 1;
+                Some(Mode::Idle)
+            }
             "--busy" => Some(Mode::Busy(number(flag, value)?.min(256) as u32)),
             "--alloc" => Some(Mode::Alloc(number(flag, value)?.min(16 * 1024))),
             "--hang-after" => Some(Mode::HangAfter(number(flag, value)?.min(MAX_SECS * 1000))),
@@ -64,7 +72,7 @@ fn parse_args(args: &[String]) -> Result<Args, ArgError> {
                 return Err(ArgError::TwoModes);
             }
         }
-        i += 2;
+        i += step;
     }
     match mode {
         None => Err(ArgError::NoMode),
@@ -233,6 +241,7 @@ fn run(args: Args) -> i32 {
                 child = std::process::Command::new(exe).args(a).creation_flags(CREATE_NO_WINDOW).spawn().ok();
             }
         }
+        Mode::Idle => {}
     }
     while Instant::now() < deadline && !parent.gone() {
         std::thread::sleep(Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())));
@@ -287,6 +296,9 @@ mod tests {
         assert_eq!(parse_args(&a("--secs 5 --hang-after 5000")), Ok(Args { mode: Mode::HangAfter(5000), secs: 5 }));
         assert_eq!(parse_args(&a("--tree 3")), Ok(Args { mode: Mode::Tree(3), secs: 60 }));
         assert_eq!(parse_args(&a("--tree 0")), Ok(Args { mode: Mode::Tree(0), secs: 60 }));
+        assert_eq!(parse_args(&a("--idle")), Ok(Args { mode: Mode::Idle, secs: 60 }));
+        assert_eq!(parse_args(&a("--idle --secs 30")), Ok(Args { mode: Mode::Idle, secs: 30 }));
+        assert_eq!(parse_args(&a("--secs 30 --idle")), Ok(Args { mode: Mode::Idle, secs: 30 }));
     }
 
     #[test]
@@ -305,6 +317,8 @@ mod tests {
         assert_eq!(parse_args(&a("--alloc x")), Err(ArgError::BadValue("--alloc".into())));
         assert_eq!(parse_args(&a("--busy 0")), Err(ArgError::BadValue("0".into())));
         assert_eq!(parse_args(&a("--busy 1 --tree 1")), Err(ArgError::TwoModes));
+        assert_eq!(parse_args(&a("--idle --idle")), Err(ArgError::TwoModes));
+        assert_eq!(parse_args(&a("--idle 5")), Err(ArgError::Unknown("5".into())));
         assert_eq!(parse_args(&a("--spin 1")), Err(ArgError::Unknown("--spin".into())));
         assert_eq!(parse_args(&a("--hang-after -1")), Err(ArgError::BadValue("--hang-after".into())));
     }

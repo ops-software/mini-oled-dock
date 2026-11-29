@@ -11,10 +11,11 @@ use oled_ui::node::{Text, WidgetId};
 use oled_ui::screen::{Screen, Widget};
 use oled_ui::strings::UiLang;
 use oled_ui::theme::TypeRole;
+use oled_ui::widgets::icon_button::{IconInk, IconSize, PreviewState};
 use oled_ui::widgets::{chip_size, paint_chip, IconButton, TextLabel};
 use oled_ui::Glyph;
 
-const SIZE: SizeL = SizeL { w: 480, h: 240 };
+const SIZE: SizeL = SizeL { w: 480, h: 420 };
 
 /// A chip's text and chord, and where it goes (logical px); the size is measured at layout.
 struct Chip {
@@ -22,6 +23,13 @@ struct Chip {
     chord: Option<&'static str>,
     at: (i32, i32),
     size: SizeP,
+}
+
+impl Chip {
+    fn at_x(mut self, x: i32) -> Chip {
+        self.at.0 = x;
+        self
+    }
 }
 
 struct Tooltips {
@@ -71,6 +79,36 @@ impl Screen for Tooltips {
     }
 }
 
+/// The click-style rows: the 32 px size, the 24 px size and Ink 1, each in its five states.
+fn click_rows(lang: UiLang) -> Vec<(IconButton, (i32, i32, i32, i32))> {
+    let states = [None, Some(PreviewState::Hover), Some(PreviewState::Pressed), Some(PreviewState::Focus)];
+    let mut out = Vec::new();
+    for (row, (size, ink, y, side)) in [
+        (IconSize::Large, IconInk::Secondary, 280, 32),
+        (IconSize::Small, IconInk::Secondary, 332, 24),
+        (IconSize::Large, IconInk::Primary, 372, 32),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for n in 0..5usize {
+            let id = 100 + (row * 5 + n) as u32;
+            let mut b =
+                IconButton::new(WidgetId(id), Glyph::ChevronLeft, s(lang, "Back to Studio", "Indietro a Studio"));
+            b.set_size(size);
+            b.set_ink(ink);
+            if let Some(look) = states.get(n) {
+                b.preview(*look);
+            } else {
+                b.set_enabled(false);
+                b.set_off_tip(Some(s(lang, "There is no folder before this one", "Nessuna cartella prima di questa")));
+            }
+            out.push((b, (16 + 48 * n as i32, y, side, side)));
+        }
+    }
+    out
+}
+
 /// The page.
 pub fn page(lang: UiLang) -> Option<Page> {
     let head =
@@ -98,7 +136,16 @@ pub fn page(lang: UiLang) -> Option<Page> {
                     "Icon buttons (hold the pointer for half a second)",
                     "Pulsanti icona (fermo per mezzo secondo)",
                 ),
-                160,
+                190,
+            ),
+            head(
+                3,
+                s(
+                    lang,
+                    "Click style: rest, hover, pressed, focus, unavailable",
+                    "Stile click: riposo, sopra, premuto, focus, non disponibile",
+                ),
+                256,
             ),
         ],
         chips: vec![
@@ -106,13 +153,15 @@ pub fn page(lang: UiLang) -> Option<Page> {
             chip(s(lang, "Back", "Indietro"), Some("Alt+Left"), 68),
             chip(s(lang, "Search", "Cerca"), Some("Ctrl+F"), 100),
             chip(long, None, 132),
+            chip(s(lang, "Rename the selected file", "Rinomina il file selezionato"), Some("F2"), 36).at_x(260),
         ],
         icons: icons
             .into_iter()
             .enumerate()
             .map(|(n, (g, en, it))| {
-                (IconButton::new(WidgetId(10 + n as u32), g, s(lang, en, it)), (16 + 40 * n as i32, 188, 28, 28))
+                (IconButton::new(WidgetId(10 + n as u32), g, s(lang, en, it)), (16 + 40 * n as i32, 214, 28, 28))
             })
+            .chain(click_rows(lang))
             .collect(),
         commands: CommandTable::new(),
     };
@@ -132,7 +181,7 @@ mod tests {
             let p = page(lang).unwrap();
             let h = Harness::new(p.screen, p.size, 96, Tokens::oled()).lang(l);
             h.assert_named();
-            assert_eq!(h.a11y_dump().lines().filter(|l| l.starts_with("Button")).count(), 5);
+            assert_eq!(h.a11y_dump().lines().filter(|l| l.starts_with("Button")).count(), 5 + 15);
         }
     }
 

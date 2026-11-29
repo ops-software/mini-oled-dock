@@ -1,7 +1,23 @@
 Label "Chips"
 Label "Icon buttons (hold the pointer for half a second)"
+Label "Click style: rest, hover, pressed, focus, unavailable"
 Button "Back" [focusable]
 Button "Refresh" [focusable]
 Button "Search" [focusable]
 Button "Pin" [focusable]
 Button "Settings" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [disabled]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [disabled]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [focusable]
+Button "Back to Studio" [disabled]

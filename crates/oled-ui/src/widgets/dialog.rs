@@ -28,13 +28,10 @@ pub enum DialogOut {
     Cancelled,
 }
 
-/// The gap between the title and the body, between the body and the buttons, and between two buttons; a button's
-/// padding and narrowest width (logical px).
+/// The gap between the title and the body, between the body and the buttons, and between two buttons (logical px).
 const TITLE_GAP: i32 = 8;
 const BUTTON_ROW_GAP: i32 = 20;
 const BUTTON_GAP: i32 = 8;
-const BUTTON_PAD: i32 = 16;
-const BUTTON_MIN_W: i32 = 72;
 
 /// A modal surface inside the window.
 pub struct Dialog {
@@ -57,7 +54,7 @@ impl Dialog {
             .iter()
             .enumerate()
             .map(|(i, (label, _))| {
-                let kind = if i + 1 == n { ButtonKind::Primary } else { ButtonKind::Secondary };
+                let kind = if i + 1 == n { ButtonKind::Primary } else { ButtonKind::Dialog };
                 Button::new(WidgetId(id.0.wrapping_add(1 + i as u32)), label.clone(), kind)
             })
             .collect();
@@ -125,7 +122,7 @@ impl Widget for Dialog {
             body_f,
             &LayoutOpts { max_width: Some(inner), trim: Trim::None, wrap: true },
         );
-        let bh = cx.px(size.control_h);
+        let bh = cx.px(size.click_h);
         let h = pad + title.height + cx.px(TITLE_GAP) + body.height + cx.px(BUTTON_ROW_GAP) + bh + pad;
         let (l, t) = (rect.l + (rect.w() - w) / 2, rect.t + (rect.h() - h) / 2);
         self.panel = RectP::wh(l, t, w, h);
@@ -141,10 +138,9 @@ impl Widget for Dialog {
         // Buttons from the right edge, the last one nearest to it.
         let mut x = self.panel.r - pad;
         let y = self.panel.b - pad - bh;
-        let font = cx.font(TypeRole::Body);
         let mut rects = Vec::with_capacity(self.buttons.len());
-        for (label, _) in self.spec.buttons.iter().rev() {
-            let bw = (cx.text().width(label, font) + 2 * cx.px(BUTTON_PAD)).max(cx.px(BUTTON_MIN_W));
+        for i in (0..self.buttons.len()).rev() {
+            let bw = self.buttons[i].preferred(cx).w;
             rects.push(RectP::wh(x - bw, y, bw, bh));
             x -= bw + cx.px(BUTTON_GAP);
         }

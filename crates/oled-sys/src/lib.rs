@@ -6,6 +6,7 @@ pub mod winhttp;
 // ---- L-P (plumbing): pipe, worker, admin, journal_os, process identity, single instance, datadir for apps
 pub mod darkmenu;
 pub mod datadir;
+pub mod docklink;
 pub mod ident;
 pub mod journal_os;
 pub mod lang;

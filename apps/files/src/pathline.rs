@@ -23,8 +23,8 @@ const COMMAND_MAX: usize = 8 * 1024;
 
 pub(crate) const ID_PATH: WidgetId = WidgetId(23);
 
-/// The height of the bar's cell: the toolbar's button row (logical px).
-const CELL_H: i32 = 28;
+/// The height of the path field (logical px).
+const CELL_H: i32 = 32;
 
 /// One segment of the shown location: its label, the place a click on it goes to, and its own folder name (what the
 /// level below it focuses when a click comes back up to this one).
@@ -141,7 +141,7 @@ impl Default for PathLine {
 impl PathLine {
     pub fn new() -> PathLine {
         PathLine {
-            bar: PathBar::new(ID_PATH),
+            bar: PathBar::new(ID_PATH).with_click_look(),
             shown: None,
             segs: Vec::new(),
             completer: Completer::new(),
@@ -196,8 +196,17 @@ pub fn layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) {
     let offline = *s.tabs.active().nav.page() == Page::Offline;
     let h = cx.px(CELL_H);
     let top = (r.t + r.b) / 2 - h / 2;
+    s.chrome.path.follow(lang, &at);
+    // The art of the first segment's place, drawn before its name.
+    let art = {
+        let known = s.shared.known.borrow();
+        let drives = s.shared.drives.borrow();
+        let px = s.art.key().small;
+        let first = s.chrome.path.segs.first();
+        first.map(|g| s.art.shared(crate::icons::location_art(&g.at, &known, drives.all()), px))
+    };
     let me = &mut s.chrome.path;
-    me.follow(lang, &at);
+    me.bar.set_first_art(art);
     me.bar.set_offline(offline);
     me.bar.layout(cx, RectP { t: top, b: top + h, ..r });
 }

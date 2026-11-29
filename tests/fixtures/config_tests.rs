@@ -148,7 +148,7 @@ fn known_and_legacy_keys_are_never_extra() {
     assert!(parse("{\"bar_size\":\"large\"}").unwrap().extra.is_empty());
     assert!(Config::default().extra.is_empty());
     // No unknown key: not one byte of the file changes.
-    assert!(render(&Config::default()).ends_with("  \"reserve_space\": false\n}\n"));
+    assert!(render(&Config::default()).ends_with("  \"accent\": \"#FFFFFF\"\n}\n"));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn rendered_keys_are_known_and_never_extra() {
 // ------------------------------------------------------------------ W5c: one declaration, the same file
 
 /// The fields of `Config` in the order 1.6 declared them: serde writes them in this order, so every snapshot does.
-const DECLARED: [&str; 60] = [
+const DECLARED: [&str; 61] = [
     "language",
     "position",
     "monitor",
@@ -221,6 +221,7 @@ const DECLARED: [&str; 60] = [
     "module_size",
     "background",
     "bar_opacity",
+    "accent",
     "settings_window_size",
     "time_format",
     "show_seconds",
@@ -284,6 +285,49 @@ fn public_functions_keep_their_signatures() {
     let _: fn() -> bool = external_edit_pending;
     let _: fn() -> LoadNotes = load_notes;
     let _: fn() -> Arc<[ConfigError]> = errors;
+}
+
+#[test]
+fn accent_values_parse_and_a_bad_one_loses_only_its_key() {
+    let acc = |v: &str| parse(&format!("{{\"accent\": \"{v}\", \"autohide\": false}}")).unwrap().accent;
+    assert_eq!(acc("#6cb6ff"), Accent(0x6CB6FF));
+    assert_eq!(acc("B4A2FF"), Accent(0xB4A2FF));
+    assert_eq!(acc("#abc"), Accent(0xAABBCC));
+    assert_eq!(acc("  #FFFFFF "), Accent::WHITE);
+    // Missing: white, the default.
+    assert_eq!(Config::default().accent, Accent::WHITE);
+    assert_eq!(parse("{}").unwrap().accent, Accent::WHITE);
+    assert_eq!(Accent(0x6CB6FF).hex(), "#6CB6FF");
+    // Unparsable (the legacy background names are not colours here): the key is lost, the rest stays.
+    let on = parse("{\"accent\": \"#B5E35B\", \"autohide\": false}").unwrap();
+    for bad in ["teal", "black", "#12345", "#GGGGGG", ""] {
+        let text = format!("{{\"accent\": \"{bad}\", \"autohide\": false, \"position\": \"bottom\"}}");
+        let (c, errors) = parse_with_errors(&text, Some(&on)).unwrap();
+        assert_eq!(c.accent, on.accent, "{bad:?} keeps the last good value");
+        assert!(!c.autohide && c.position == Position::Bottom, "{bad:?} loses only its own key");
+        assert_eq!(errors.len(), 1, "{bad:?}: {errors:?}");
+        assert_eq!(errors[0].path, "accent");
+        let (c, errors) = parse_with_errors(&text, None).unwrap();
+        assert_eq!((c.accent, errors.len()), (Accent::WHITE, 1), "{bad:?} without a last good value reads the default");
+    }
+    let (c, errors) = parse_with_errors("{\"accent\": 7}", None).unwrap();
+    assert_eq!((c.accent, errors.len()), (Accent::WHITE, 1));
+    // It round-trips as upper case #RRGGBB.
+    assert!(render(&on).contains("\"accent\": \"#B5E35B\""));
+    assert_eq!(parse(&render(&on)).unwrap().accent, on.accent);
+}
+
+#[test]
+fn accent_is_declared_next_to_the_background() {
+    let d = Config::descriptors().iter().find(|d| d.json == "accent").expect("the key has a descriptor");
+    assert_eq!((d.page, d.section, d.order), (PageId("appearance"), SecId("colour"), 3));
+    assert!(matches!(d.control, Control::Swatches));
+    assert_eq!(d.scope, Scope::Global);
+    assert!(!d.profileable);
+    let bg = Config::descriptors().iter().find(|d| d.json == "background").unwrap();
+    let op = Config::descriptors().iter().find(|d| d.json == "bar_opacity").unwrap();
+    assert_eq!((bg.order, op.order), (1, 2));
+    assert!(Config::default().to_template().contains("\"accent\": \"#FFFFFF\""));
 }
 
 #[test]
@@ -471,6 +515,7 @@ fn random_config(r: &mut Rng) -> Config {
         module_size: (75 + r.below(76)) as u8,
         background: Background((r.step() & 0xFF_FFFF) as u32),
         bar_opacity: r.below(121) as u8,
+        accent: Accent((r.step() & 0xFF_FFFF) as u32),
         settings_window_size: [r.below(4000) as u16, r.below(3000) as u16],
         time_format: r.text(),
         show_seconds: r.flip(),
@@ -1266,7 +1311,12 @@ mod legacy {
 
   // true = while auto-hide is off the bar reserves its strip of the screen like the Windows taskbar, so
   // maximized windows end above it instead of under it. Nothing is reserved with autohide true.
-  "reserve_space": {reserve_space}{extra}
+  "reserve_space": {reserve_space},
+
+  // Accent colour of Tasks and Folio as a hex code, #RRGGBB (default #FFFFFF, white: no accent).
+  // It marks where you are, what you chose and the keyboard focus. A colour that is too dark for the
+  // background, or too close to the attention orange or the danger red, is not used (white is).
+  "accent": "{accent}"{extra}
 }}
 "#,
             monitor = js(&c.monitor),
@@ -1324,6 +1374,7 @@ mod legacy {
             suite_files = c.suite_files,
             takeover_ctrl_shift_esc = c.takeover_ctrl_shift_esc,
             reserve_space = c.reserve_space,
+            accent = c.accent.hex(),
             update_check = c.update_check,
             update_auto_install = c.update_auto_install,
             last_update_check = js(&c.last_update_check),

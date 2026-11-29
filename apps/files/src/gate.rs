@@ -1,7 +1,11 @@
-//! The real-data gate (P3-files-app U2, F3.1). Until the FS-3 rows a to c are recorded, the window changes files only
-//! inside the test and live roots under %TEMP% (P1-files-engine's TempRoot and LiveRoot): every item and destination
-//! must lie in %TEMP%\mod-files-live-* or %TEMP%\mod-files-test-*, and no component from that root down to the item
-//! may be a reparse point. The orchestrator flips REAL_DATA_MUTATIONS in its own reviewed commit.
+//! The real-data gate. REAL_DATA_MUTATIONS is on: every change the window asks for goes to the operations host, which
+//! refuses the places it never changes (a volume's root, the Windows and program folders, the folders Windows keeps
+//! at a volume's root, and the kept folders: ops/places.rs), the items the user's rights do not allow (before
+//! IFileOperation, so no elevation prompt) and, in a debug build, everything outside FILES_TEST_ROOT. A permanent
+//! delete still asks on the bar first. With the switch off, the window changes files only inside the test and live
+//! roots under %TEMP%: every item and destination must lie in %TEMP%\mod-files-live-* or %TEMP%\mod-files-test-*,
+//! and no component from that root down to the item may be a reparse point; the commands stay visible, disabled,
+//! and their keys show the not-available notice. The switch is flipped, and reverted, in a commit of its own.
 
 use windows::core::PCWSTR;
 use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
@@ -11,8 +15,13 @@ use windows::Win32::Storage::FileSystem::{
 
 use crate::listing::WidePath;
 
-/// False until FS-3 rows a to c are recorded and their constants set (SPEC-files 8.1).
-pub const REAL_DATA_MUTATIONS: bool = false;
+/// On once the disposable job's records of the recycle classes, the conflict dialog and the mutations are green.
+pub const REAL_DATA_MUTATIONS: bool = true;
+
+/// On once the clipboard operations (Cut, Copy and Paste of files) have their recorded proofs on the disposable volumes
+/// (disposable/paste.json). While it is false the three commands stay on the bar, disabled, and their chords show the
+/// not-available notice. It is flipped, and reverted, in a commit of its own.
+pub const PASTE_LIVE: bool = true;
 
 /// The roots' name prefixes (P1-files-engine D2).
 const ROOT_PREFIXES: [&str; 2] = ["mod-files-live-", "mod-files-test-"];
@@ -28,6 +37,46 @@ pub fn may_mutate(paths: &[&WidePath]) -> bool {
         Ok(temp) => may_mutate_with(paths, &temp, &attrs_of, &long_of),
         Err(_) => false,
     }
+}
+
+/// may_mutate for the UI thread: a path that cannot lie in a root by its text alone (not under TEMP in its short or
+/// long form, then a root-named folder) is refused by a string comparison, with no disk access; only a path that has
+/// the shape of a root goes on to the gate's reads. (A share or a disconnected drive would block the thread.)
+pub fn may_mutate_quick(paths: &[&WidePath]) -> bool {
+    if REAL_DATA_MUTATIONS {
+        return !paths.is_empty();
+    }
+    static TEMPS: std::sync::OnceLock<Vec<WidePath>> = std::sync::OnceLock::new();
+    let temps = TEMPS.get_or_init(|| {
+        let mut v = Vec::new();
+        if let Ok(t) = WidePath::parse(&std::env::temp_dir().to_string_lossy()) {
+            if let Some(l) = long_path(&t) {
+                v.push(l);
+            }
+            v.push(t);
+        }
+        v
+    });
+    match WidePath::parse(&std::env::temp_dir().to_string_lossy()) {
+        Ok(temp) => may_mutate_quick_with(paths, temps, &temp, &attrs_of, &long_of),
+        Err(_) => false,
+    }
+}
+
+/// The seam of may_mutate_quick: the text prefilter, then may_mutate_with.
+pub fn may_mutate_quick_with(
+    paths: &[&WidePath],
+    temps: &[WidePath],
+    temp: &WidePath,
+    attrs: &dyn Fn(&WidePath) -> Option<u32>,
+    long: &dyn Fn(&WidePath) -> Option<WidePath>,
+) -> bool {
+    may_have_root_shape(paths, temps) && may_mutate_with(paths, temp, attrs, long)
+}
+
+/// The pure prefilter of may_mutate_quick: every path starts with one of the TEMP forms and a root-named folder.
+pub fn may_have_root_shape(paths: &[&WidePath], temps: &[WidePath]) -> bool {
+    !paths.is_empty() && paths.iter().all(|p| temps.iter().any(|t| root_shape(p.units(), t.units()).is_some()))
 }
 
 /// The pure core. TMP may be an 8.3 form, so `temp` is compared in its long form too. Every path, in its long form,
@@ -54,16 +103,17 @@ fn starts_ci(s: &[u16], prefix: &[u16]) -> bool {
     s.get(..prefix.len()).is_some_and(|head| same_ci(head, prefix))
 }
 
-fn inside_a_root(q: &WidePath, temp: &WidePath, attrs: &dyn Fn(&WidePath) -> Option<u32>) -> bool {
-    let (units, t) = (q.units(), temp.units());
+/// The text after TEMP and its separator when the path starts with TEMP and the next component is named like a root
+/// (mod-files-live-* or mod-files-test-*), with the length of that component. Pure: no disk is read.
+fn root_shape<'a>(units: &'a [u16], t: &[u16]) -> Option<(&'a [u16], usize)> {
     if !starts_ci(units, t) {
-        return false;
+        return None;
     }
     // After TEMP: one separator (already in TEMP when it is a drive root), then the root component.
     let rest = match units.get(t.len()..) {
         Some(r) if t.last() == Some(&BS) => r,
         Some([sep, r @ ..]) if *sep == BS => r,
-        _ => return false,
+        _ => return None,
     };
     let root_len = rest.iter().position(|&u| u == BS).unwrap_or(rest.len());
     let root = rest.get(..root_len).unwrap_or_default();
@@ -71,9 +121,14 @@ fn inside_a_root(q: &WidePath, temp: &WidePath, attrs: &dyn Fn(&WidePath) -> Opt
         let p: Vec<u16> = p.encode_utf16().collect();
         root.len() > p.len() && starts_ci(root, &p)
     });
-    if !named {
+    named.then_some((rest, root_len))
+}
+
+fn inside_a_root(q: &WidePath, temp: &WidePath, attrs: &dyn Fn(&WidePath) -> Option<u32>) -> bool {
+    let units = q.units();
+    let Some((rest, root_len)) = root_shape(units, temp.units()) else {
         return false;
-    }
+    };
     // The root and every component below it, down to the item: no reparse point among those that exist.
     let first = units.len() - rest.len() + root_len;
     let mut ends: Vec<usize> =

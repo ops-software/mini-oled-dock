@@ -23,3 +23,5 @@ Tree
   TreeItem "caption" [focusable] level 1
   TreeItem "charts" [focusable] level 1
   TreeItem "properties" [focusable] level 1
+  TreeItem "art" [focusable] level 1
+  TreeItem "click_states" [focusable] level 1

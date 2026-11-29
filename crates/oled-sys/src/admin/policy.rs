@@ -101,6 +101,8 @@ pub struct HelperFacts {
 
 /// The rules on one target, in order: Gone, OwnProcess, OtherSession, Critical, RebootOnFailure, Protected (the
 /// three process verbs only). QueryCommandLine reads and changes nothing: it applies only Gone and OtherSession.
+/// SetPriority and SetEfficiency also count a process without an image path as Critical: the idle, system, registry,
+/// memory compression and secure system processes, and any other minimal process, whatever its name.
 pub fn check_target(verb: TargetVerb, t: &TargetFacts, h: &HelperFacts) -> Result<(), DenyReason> {
     // (1) The key must still name the live process: a recycled pid or an unknown create time is Gone.
     if t.live_created != Some(t.key.created) {
@@ -119,7 +121,11 @@ pub fn check_target(verb: TargetVerb, t: &TargetFacts, h: &HelperFacts) -> Resul
         return Ok(());
     }
     // (4)
-    if is_critical_image(&t.image_name, t.has_image_path, t.under_system_root) || t.critical_flag == Some(true) {
+    let tunes = matches!(verb, TargetVerb::SetPriority | TargetVerb::SetEfficiency);
+    if is_critical_image(&t.image_name, t.has_image_path, t.under_system_root)
+        || t.critical_flag == Some(true)
+        || (tunes && !t.has_image_path)
+    {
         return Err(DenyReason::Critical);
     }
     // (5)

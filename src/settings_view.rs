@@ -15,13 +15,13 @@
 use windows::Win32::Foundation::RECT;
 
 use crate::audio::VolumeState;
-use crate::config::{Background, Config, Position, BACKGROUND_PRESETS};
+use crate::config::{Background, Config, Position};
 use crate::glyphs;
 use crate::i18n::{k, t};
 use crate::popup::{center_y, lift, paint_slider, toggle_switch, HitMap};
 use crate::popup_tray::TrayRow;
 use crate::render::{self, AppView, BarSizes, BatteryView, Indicator, ItemId, Metrics, Scene, SystemView};
-use crate::settings_pages::{self, hsv_to_rgb, Control, Ctx, Page, Row};
+use crate::settings_pages::{self, hsv_to_rgb, Control, Ctx, Page, Row, SwatchSet};
 use crate::surface::{
     over, rect_wh, white, Font, Surface, DISABLED_ALPHA, HOVER_ALPHA, PANEL_BORDER_ALPHA, PRESS_ALPHA, ROW_RADIUS,
     SEP_ALPHA, TEXT2_ALPHA, TEXT3_ALPHA, TEXT_ALPHA, WHITE,
@@ -463,7 +463,7 @@ fn layout_row(
             g.preview = RECT { bottom: rc.bottom - p(8), ..rc };
             return (rc, cell);
         }
-        Control::Picker => {
+        Control::Picker(_) => {
             let rc = full(p(PICKER_H));
             let (l, r) = (x0 + p(TEXT_X), right);
             g.sv = RECT { left: l, top: y + p(2), right: r, bottom: y + p(2) + p(SV_H) };
@@ -511,10 +511,9 @@ fn layout_row(
         Control::Toggle { .. } | Control::TrayApp { .. } => (p(32), p(18)),
         Control::Choice { options, .. } => (seg_widths(s, options).iter().sum(), p(SEG_H)),
         Control::Slider { .. } => (p(SLIDER_MIN_W) + p(8) + slider_value_w, p(SLIDER_BAND_H)),
-        Control::Swatches { .. } => (
-            (BACKGROUND_PRESETS.len() as i32 + 1) * (p(SWATCH_D) + 2 * p(SWATCH_RING)),
-            p(SWATCH_D) + 2 * p(SWATCH_RING),
-        ),
+        Control::Swatches { set, .. } => {
+            ((set.len() as i32 + 1) * (p(SWATCH_D) + 2 * p(SWATCH_RING)), p(SWATCH_D) + 2 * p(SWATCH_RING))
+        }
         Control::Buttons(b) => {
             let ws = button_widths(s, b, chev);
             (ws.iter().sum::<i32>() + p(BTN_GAP) * (ws.len() as i32 - 1).max(0), p(BTN_H))
@@ -603,9 +602,9 @@ fn layout_row(
             let track = RECT { right: ctl.right - slider_value_w - p(8), ..ctl };
             hits.push((id(Some(0)), RECT { top: track.top - p(6), bottom: track.bottom + p(6), ..track }));
         }
-        Control::Swatches { .. } => {
+        Control::Swatches { set, .. } => {
             let d = p(SWATCH_D) + 2 * p(SWATCH_RING);
-            let n = BACKGROUND_PRESETS.len() + 1;
+            let n = set.len() + 1;
             for k in 0..n {
                 let r = rect_wh(ctl.right - (n - k) as i32 * d, ctl.top, d, d);
                 cell.parts.push(r);
@@ -779,8 +778,8 @@ fn paint_row(s: &mut Surface, g: &Geometry, f: &Frame<'_>, i: usize, row: &Row, 
             paint_preview(s, g.preview, f.bar);
             return;
         }
-        Control::Picker => {
-            paint_picker(s, g, f);
+        Control::Picker(set) => {
+            paint_picker(s, g, f, *set);
             let _ = cell;
             return;
         }
@@ -888,7 +887,7 @@ fn paint_row(s: &mut Surface, g: &Geometry, f: &Frame<'_>, i: usize, row: &Row, 
             let vw = s.text_width(&val, Font::Normal);
             s.text(&val, ctl.right - vw, center_y(&ctl, ln), Font::Normal, WHITE, lift(TEXT2_ALPHA, hot));
         }
-        Control::Swatches { selected, .. } => paint_swatches(s, f, i, *selected, &cell.parts),
+        Control::Swatches { set, selected, .. } => paint_swatches(s, f, i, *set, *selected, &cell.parts),
         Control::Buttons(buttons) => {
             for (j, (b, r)) in buttons.iter().zip(&cell.parts).enumerate() {
                 let r = *r;
@@ -951,7 +950,7 @@ fn paint_preview(s: &mut Surface, card: RECT, bar: Option<&BarPixels>) {
     }
 }
 
-fn paint_swatches(s: &mut Surface, f: &Frame<'_>, i: usize, selected: usize, parts: &[RECT]) {
+fn paint_swatches(s: &mut Surface, f: &Frame<'_>, i: usize, set: SwatchSet, selected: usize, parts: &[RECT]) {
     let m = s.metrics();
     let bw = m.px(1).max(1);
     for (k, hit) in parts.iter().copied().enumerate() {
@@ -959,8 +958,8 @@ fn paint_swatches(s: &mut Surface, f: &Frame<'_>, i: usize, selected: usize, par
         let gr = m.px(SWATCH_RING);
         let rc = RECT { left: hit.left + gr, top: hit.top + gr, right: hit.right - gr, bottom: hit.bottom - gr };
         let d = rc.right - rc.left;
-        if let Some((_, p)) = BACKGROUND_PRESETS.get(k) {
-            s.fill_rr(rc, d / 2, p.rgb(), 255);
+        if let Some(rgb) = set.rgb(k) {
+            s.fill_rr(rc, d / 2, rgb, 255);
         } else {
             // Custom: hue wheel around the centre, white towards the middle.
             let (cx, cy) = (rc.left as f32 + d as f32 / 2.0, rc.top as f32 + d as f32 / 2.0);
@@ -985,7 +984,7 @@ fn paint_swatches(s: &mut Surface, f: &Frame<'_>, i: usize, selected: usize, par
     }
 }
 
-fn paint_picker(s: &mut Surface, g: &Geometry, f: &Frame<'_>) {
+fn paint_picker(s: &mut Surface, g: &Geometry, f: &Frame<'_>, set: SwatchSet) {
     let m = s.metrics();
     let (h, sat, val) = f.hsv;
     let (sv, hue) = (g.sv, g.hue);
@@ -1010,10 +1009,18 @@ fn paint_picker(s: &mut Surface, g: &Geometry, f: &Frame<'_>) {
     let hex_row =
         RECT { left: sv.left, top: hue.bottom + m.px(6), right: sv.right, bottom: hue.bottom + m.px(6 + HEX_ROW_H) };
     let pv = rect_wh(hex_row.left, center_y(&hex_row, m.px(20)), m.px(36), m.px(20));
-    s.fill_rr(pv, m.px(5), f.background.rgb(), 255);
+    // The accent's picker shows the colour under the knobs: a refused pick is not in the config.
+    let (rgb, hex) = match set {
+        SwatchSet::Background => (f.background.rgb(), f.background.hex()),
+        SwatchSet::Accent => {
+            let a = settings_pages::accent_of(f.hsv);
+            (a.rgb(), a.hex())
+        }
+    };
+    s.fill_rr(pv, m.px(5), rgb, 255);
     s.stroke_rr(pv, m.px(5), m.px(1).max(1), SWATCH_RIM_ALPHA);
     let lh = s.line_height(Font::Normal);
-    s.text(&f.background.hex(), pv.right + m.px(10), center_y(&pv, lh), Font::Normal, WHITE, TEXT_ALPHA);
+    s.text(&hex, pv.right + m.px(10), center_y(&pv, lh), Font::Normal, WHITE, TEXT_ALPHA);
 }
 
 // ------------------------------------------------------------------ mini bar and preview
@@ -1106,7 +1113,11 @@ pub(crate) fn window_pixels(
         hot,
         pressed: None,
         focus,
-        hsv: settings_pages::rgb_to_hsv(c.background.rgb()),
+        hsv: settings_pages::rgb_to_hsv(if ctx.accent.picker_open {
+            ctx.accent.pick.unwrap_or(c.accent).rgb()
+        } else {
+            c.background.rgb()
+        }),
         bar: None,
         badge: ctx.update.badge(),
         background: c.background,
@@ -1199,6 +1210,7 @@ mod tests {
         Ctx {
             screens: &[],
             picker_open: false,
+            accent: Default::default(),
             chooser_open: false,
             tray: &[],
             import: start_import::Status::Idle,

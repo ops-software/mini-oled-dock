@@ -230,7 +230,9 @@ fn menu_items_for_file_folder_background() {
     );
     let subs = submenus(&items);
     assert_eq!(subs.len(), 3, "Sort by, View, New");
-    assert!(is_disabled_with_note(subs[2], Cmd::NewFolder as u32), "New folder waits for F3");
+    // New folder follows its switches: on, it is offered here; off, it says why.
+    let waits = toolmenus::new_folder_why(None, files_engine::gate::REAL_DATA_MUTATIONS, toolmenus::NEW_FOLDER_LIVE);
+    assert_eq!(is_disabled_with_note(subs[2], Cmd::NewFolder as u32), waits.is_some(), "New folder: {waits:?}");
     assert_eq!(w.fs().tabs().active().table.selection().count(w.rows()), 0);
 }
 
@@ -290,12 +292,15 @@ fn intercept_mapping() {
     assert_eq!(map(CanonVerb::Rename, &[&outside], &dir), Mapped::Nothing, "only an item of the folder shown");
     assert_eq!(map(CanonVerb::Rename, &[], &dir), Mapped::Nothing);
     for v in [CanonVerb::Cut, CanonVerb::Copy, CanonVerb::Paste, CanonVerb::PasteLink] {
-        assert_eq!(map(v, &[&inside], &dir), Mapped::NotInBeta, "{v:?}");
+        let off = menu::map_verb_with(v, vec![inside.clone()], &dir, false);
+        assert_eq!(off, Mapped::NotInBeta, "{v:?} while the clipboard commands wait");
     }
+    assert_eq!(map(CanonVerb::PasteLink, &[&inside], &dir), Mapped::NotInBeta, "never ours");
 
-    // Through the reply route: a clipboard verb shows the notice with its button; a dismissal says nothing; a
-    // failed or fallen-back menu shows host_down with Retry.
+    // Through the reply route: a clipboard verb shows the notice with its button while its switch is off; a dismissal
+    // says nothing; a failed or fallen-back menu shows host_down with Retry.
     let mut w = window();
+    w.fs().shared().paste_live.set(false);
     reply(&mut w, ShellEvt::MenuDone { req: ReqId(1), outcome: MenuOutcome::Dismissed, items: vec![] });
     reply(&mut w, ShellEvt::MenuDone { req: ReqId(1), outcome: MenuOutcome::Invoked, items: vec![] });
     assert!(!w.h.a11y_dump().contains("alpha") && !w.h.a11y_dump().contains("Windows menu"), "no notice yet");
@@ -340,9 +345,17 @@ fn intercepted_delete_and_rename_reach_their_flows() {
         },
     );
     w.pump();
-    // Outside the test roots the ops gate refuses with its own line: that line is the proof the request was made.
+    // Outside the test roots the ops gate refuses with the not-available notice: that line is the proof the request
+    // was made; with real data on, the request itself reaches the helper.
     let dump = w.h.a11y_dump();
-    assert!(dump.contains("Changes are off in this preview build"), "the delete flow ran: {dump}");
+    if files_engine::gate::REAL_DATA_MUTATIONS {
+        assert!(
+            w.f.ops.calls().iter().any(|c| matches!(c, files_engine::fakes::OpsCall::Recycle(_))),
+            "the delete flow ran: {dump}"
+        );
+    } else {
+        assert!(dump.contains("Not available in this alpha"), "the delete flow ran: {dump}");
+    }
     let mut w = window();
     reply(
         &mut w,
@@ -352,7 +365,13 @@ fn intercepted_delete_and_rename_reach_their_flows() {
             items: vec![ItemRef::Path(inside)],
         },
     );
-    assert!(w.fs().tabs().active().table.is_renaming(), "the rename field is open");
+    if files_engine::gate::REAL_DATA_MUTATIONS {
+        assert!(w.fs().tabs().active().table.is_renaming(), "the rename field is open");
+    } else {
+        // Files may not change here: the notice, and no field.
+        assert!(!w.fs().tabs().active().table.is_renaming());
+        assert!(w.h.a11y_dump().contains("Not available in this alpha"), "{}", w.h.a11y_dump());
+    }
 }
 
 fn map(v: CanonVerb, paths: &[&WidePath], dir: &WidePath) -> Mapped {
@@ -438,7 +457,16 @@ fn view_new_and_more_menus() {
     };
     assert_eq!(state(&view), [Some(false), Some(true), Some(false)]);
     let tv = toolmenus::toolbar_view_items(w.fs());
-    assert_eq!(ids(&tv), [pick::VIEW_DETAILS, Cmd::HiddenItems as u32, pick::VIEW_EXTENSIONS, pick::VIEW_COMPACT]);
+    assert_eq!(
+        ids(&tv),
+        [
+            pick::VIEW_DETAILS,
+            pick::VIEW_COMPACT,
+            Cmd::DetailsPane as u32,
+            Cmd::HiddenItems as u32,
+            pick::VIEW_EXTENSIONS
+        ]
+    );
     assert_eq!(state(&tv)[0], Some(true), "Details is the checked view");
     w.pick(pick::VIEW_EXTENSIONS);
     w.pick(pick::VIEW_COMPACT);
@@ -450,7 +478,8 @@ fn view_new_and_more_menus() {
 
     let new = toolmenus::new_items(w.fs());
     assert_eq!(ids(&new), [Cmd::NewFolder as u32]);
-    assert!(is_disabled_with_note(&new, Cmd::NewFolder as u32));
+    let waits = toolmenus::new_folder_why(None, files_engine::gate::REAL_DATA_MUTATIONS, toolmenus::NEW_FOLDER_LIVE);
+    assert_eq!(is_disabled_with_note(&new, Cmd::NewFolder as u32), waits.is_some(), "New folder: {waits:?}");
 
     let more = toolmenus::more_items(w.fs());
     assert_eq!(
@@ -461,7 +490,10 @@ fn view_new_and_more_menus() {
             Cmd::SelectAll as u32,
             Cmd::SelectNone as u32,
             Cmd::Invert as u32,
+            Cmd::CopyPath as u32,
+            Cmd::Properties as u32,
             Cmd::OpenInExplorer as u32,
+            pick::ACCENT,
             Cmd::About as u32
         ]
     );
@@ -477,18 +509,17 @@ fn view_new_and_more_menus() {
     w.pick(Cmd::Invert as u32);
     assert_eq!(w.fs().tabs().active().table.selection().count(w.rows()), 4);
 
-    // The toolbar's four right buttons open these menus under themselves.
+    // The command bar's New, Sort and View buttons open these menus under themselves.
     let mut w = window();
-    for (i, want) in [
-        toolmenus::new_items(w.fs()),
-        toolmenus::sort_items(w.fs()),
-        toolmenus::toolbar_view_items(w.fs()),
-        toolmenus::more_items(w.fs()),
+    for (i, (id, want)) in [
+        (toolmenus::btn::NEW, toolmenus::new_items(w.fs())),
+        (toolmenus::btn::SORT, toolmenus::sort_items(w.fs())),
+        (toolmenus::btn::VIEW, toolmenus::toolbar_view_items(w.fs())),
     ]
     .into_iter()
     .enumerate()
     {
-        let r = files_engine::toolbar::right_rects(w.fs())[i];
+        let r = w.fs().toolbar().bar().rect_of(CommandId(id)).expect("the button is on the bar");
         w.h.click(PointL { x: (r.l + r.r) / 2, y: (r.t + r.b) / 2 });
         assert_eq!(w.h.menus().len(), 1, "button {i} opens a menu");
         assert_eq!(w.h.menus()[0].items, want, "button {i}");

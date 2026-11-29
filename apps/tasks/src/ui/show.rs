@@ -254,6 +254,12 @@ fn target(s: &TasksScreen, sel: &Select) -> Option<(RowKey, Option<Section>)> {
     }
 }
 
+/// Selects and focuses the row of `sel` when it exists, opening its section first (the resource strip's link). True when
+/// done.
+pub(super) fn select(s: &mut TasksScreen, cx: &mut EventCx, sel: &Select) -> bool {
+    apply_select(s, cx, sel)
+}
+
 /// Selects and focuses the row of `sel` when it exists, opening its section first. True when done.
 fn apply_select(s: &mut TasksScreen, cx: &mut EventCx, sel: &Select) -> bool {
     let Some((key, section)) = target(s, sel) else { return false };

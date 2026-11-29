@@ -1,6 +1,6 @@
-//! Every command of the beta: its id, its label (a key), its chord and the module that handles it. Chords of later
-//! slices (Ctrl+N, Ctrl+Shift+A, Ctrl+,, Ctrl+E, Ctrl+O, Ctrl+C, Alt+1..4) are not bound; Ctrl+W, Alt+F4 and Esc are
-//! the kit's.
+//! Every command: its id, its label (a key), its chord and the module that handles it. Chords of later slices
+//! (Ctrl+Shift+A, Ctrl+,, Ctrl+E, Ctrl+O) are not bound; Ctrl+W, Alt+F4 and Esc are the kit's, and Ctrl+Tab is
+//! taken in keys.rs.
 
 use oled_ui::verbs::Verb;
 // Through an alias: tests/workspace.rs reads the plain "Command" + "::new(" as a process spawn.
@@ -8,7 +8,9 @@ use oled_ui::Command as Cmd;
 use oled_ui::{Chord, CommandId, CommandTable, EventCx, Key, Mods, UiLang};
 
 use super::screen::TasksScreen;
-use super::{about, actions, chrome, grouped, header, keysheet, more_menu, search, view};
+use super::{
+    about, actions, band, chrome, details, grouped, keysheet, more_menu, perf, rows, run, search, strip, view,
+};
 use crate::app::updated;
 use crate::strings::{k, t};
 
@@ -44,9 +46,45 @@ pub const OPEN_SORTED_CPU: CommandId = CommandId(28);
 pub const OPEN_SORTED_MEMORY: CommandId = CommandId(29);
 pub const ABOUT: CommandId = CommandId(30);
 pub const RESTART_TO_UPDATE: CommandId = CommandId(31);
+pub const PAGE_PERFORMANCE: CommandId = CommandId(32);
+pub const PAGE_DETAILS: CommandId = CommandId(33);
+pub const RAIL_TOGGLE: CommandId = CommandId(34);
+pub const STRIP_AUTO: CommandId = CommandId(35);
+pub const STRIP_LINE: CommandId = CommandId(36);
+pub const STRIP_OFF: CommandId = CommandId(37);
+pub const ACCENT_COLOUR: CommandId = CommandId(38);
+/// Close alone (the band's Chiudi): the windows of an Apps group, never an End.
+pub const CLOSE_ONLY: CommandId = CommandId(39);
+/// End alone (the band's Termina): ends the processes whatever the row's verb.
+pub const END_ONLY: CommandId = CommandId(40);
+pub const EFFICIENCY: CommandId = CommandId(41);
+pub const PRIO_HIGH: CommandId = CommandId(42);
+pub const PRIO_ABOVE: CommandId = CommandId(43);
+pub const PRIO_NORMAL: CommandId = CommandId(44);
+pub const PRIO_BELOW: CommandId = CommandId(45);
+pub const PRIO_LOW: CommandId = CommandId(46);
+/// Puts back the level this session changed.
+pub const PRIO_RESTORE: CommandId = CommandId(47);
+pub const OPEN_PATH: CommandId = CommandId(48);
+pub const PROPERTIES: CommandId = CommandId(49);
+pub const SEARCH_ONLINE: CommandId = CommandId(50);
+pub const COPY_PATH: CommandId = CommandId(51);
+pub const RESTART_EXPLORER: CommandId = CommandId(52);
+pub const GO_DETAILS: CommandId = CommandId(53);
+pub const EXPAND_ROW: CommandId = CommandId(54);
+pub const COLLAPSE_ROW: CommandId = CommandId(55);
+/// The band's Priority menu button (its menu holds the PRIO_ commands).
+pub const BAND_PRIORITY: CommandId = CommandId(56);
+/// The band's "Columns..." on the Details page (the chooser's own entries are details::toggle_command).
+pub const COLUMNS: CommandId = CommandId(57);
+/// The Performance page's "Copy data": its figures and facts as text (Ctrl+C on that page; the screen takes the chord).
+pub const COPY_PERF_DATA: CommandId = CommandId(58);
+
+/// Run new task: opens its dialog (the head's button and Ctrl+N on Processes).
+pub const RUN_NEW: CommandId = CommandId(59);
 
 /// Every id, in table order.
-pub const ALL: [CommandId; 31] = [
+pub const ALL: [CommandId; 59] = [
     PAGE_PROCESSES,
     FIND,
     SAMPLE_NOW,
@@ -78,6 +116,34 @@ pub const ALL: [CommandId; 31] = [
     OPEN_SORTED_MEMORY,
     ABOUT,
     RESTART_TO_UPDATE,
+    PAGE_PERFORMANCE,
+    PAGE_DETAILS,
+    RAIL_TOGGLE,
+    STRIP_AUTO,
+    STRIP_LINE,
+    STRIP_OFF,
+    ACCENT_COLOUR,
+    CLOSE_ONLY,
+    END_ONLY,
+    EFFICIENCY,
+    PRIO_HIGH,
+    PRIO_ABOVE,
+    PRIO_NORMAL,
+    PRIO_BELOW,
+    PRIO_LOW,
+    PRIO_RESTORE,
+    OPEN_PATH,
+    PROPERTIES,
+    SEARCH_ONLINE,
+    COPY_PATH,
+    RESTART_EXPLORER,
+    GO_DETAILS,
+    EXPAND_ROW,
+    COLLAPSE_ROW,
+    BAND_PRIORITY,
+    COLUMNS,
+    COPY_PERF_DATA,
+    RUN_NEW,
 ];
 
 /// VK_PAUSE (not a name Chord::parse reads).
@@ -118,7 +184,7 @@ pub fn table(lang: UiLang) -> Result<CommandTable, String> {
         with(Cmd::new(PAUSE, l(k::TASKS_MORE_PAUSED)), "Ctrl+P")?.alt_chord(Chord::new(Mods::NONE, KEY_PAUSE)),
         with(Cmd::new(DENSITY_STANDARD, l(k::TASKS_MORE_STANDARD)), "Ctrl+=")?,
         with(Cmd::new(DENSITY_COMPACT, l(k::TASKS_MORE_COMPACT)), "Ctrl+-")?,
-        alt(with(Cmd::new(MORE, lang.kit(oled_ui::strings::k::KIT_MORE)), "F10")?, "Alt+M")?,
+        alt(with(Cmd::new(MORE, l(k::TASKS_RAIL_SETTINGS)), "F10")?, "Alt+M")?,
         with(Cmd::new(KEYS, l(k::TASKS_MORE_KEYS)), "F1")?,
         with(Cmd::new(VIEW_GROUPED, l(k::TASKS_VIEW_GROUPED)), "Ctrl+G")?,
         with(Cmd::new(VIEW_TREE, l(k::TASKS_VIEW_TREE)), "Ctrl+T")?,
@@ -141,8 +207,39 @@ pub fn table(lang: UiLang) -> Result<CommandTable, String> {
         Cmd::new(OPEN_SORTED_AUTO, l(k::TASKS_MORE_AUTO)),
         Cmd::new(OPEN_SORTED_CPU, l(k::TASKS_COL_CPU)),
         Cmd::new(OPEN_SORTED_MEMORY, l(k::TASKS_COL_MEMORY)),
-        Cmd::new(ABOUT, l(k::TASKS_MORE_ABOUT)),
+        Cmd::new(
+            ABOUT,
+            oled_sys::i18n::subst(&l(k::TASKS_MORE_ABOUT), &[("name", crate::strings::app_name(lang).as_ref())]).into(),
+        ),
         Cmd::new(RESTART_TO_UPDATE, l(k::TASKS_UPDATED_ACTION)),
+        with(Cmd::new(PAGE_PERFORMANCE, l(k::TASKS_TAB_PERFORMANCE)), "Ctrl+2")?,
+        with(Cmd::new(PAGE_DETAILS, l(k::TASKS_TAB_DETAILS)), "Ctrl+3")?,
+        with(Cmd::new(RAIL_TOGGLE, l(k::TASKS_RAIL_COLLAPSE)), "Ctrl+B")?,
+        Cmd::new(STRIP_AUTO, l(k::TASKS_SETTINGS_STRIP_AUTO)),
+        Cmd::new(STRIP_LINE, l(k::TASKS_SETTINGS_STRIP_LINE)),
+        Cmd::new(STRIP_OFF, l(k::TASKS_SETTINGS_STRIP_OFF)),
+        Cmd::new(ACCENT_COLOUR, l(k::TASKS_SETTINGS_ACCENT)),
+        Cmd::new(CLOSE_ONLY, l(k::TASKS_BAND_CLOSE_PLAIN)),
+        Cmd::new(END_ONLY, l(k::TASKS_BAND_END)),
+        Cmd::new(EFFICIENCY, l(k::TASKS_BAND_EFFICIENCY)),
+        Cmd::new(PRIO_HIGH, l(k::TASKS_BAND_LEVEL_HIGH)),
+        Cmd::new(PRIO_ABOVE, l(k::TASKS_BAND_LEVEL_ABOVE)),
+        Cmd::new(PRIO_NORMAL, l(k::TASKS_BAND_LEVEL_NORMAL)),
+        Cmd::new(PRIO_BELOW, l(k::TASKS_BAND_LEVEL_BELOW)),
+        Cmd::new(PRIO_LOW, l(k::TASKS_BAND_LEVEL_LOW)),
+        Cmd::new(PRIO_RESTORE, l(k::TASKS_BAND_RESTORE_PLAIN)),
+        Cmd::new(OPEN_PATH, l(k::TASKS_BAND_OPEN_PATH)),
+        Cmd::new(PROPERTIES, l(k::TASKS_BAND_PROPERTIES)),
+        Cmd::new(SEARCH_ONLINE, l(k::TASKS_BAND_SEARCH_ONLINE)),
+        Cmd::new(COPY_PATH, l(k::TASKS_BAND_COPY_PATH)),
+        Cmd::new(RESTART_EXPLORER, l(k::TASKS_BAND_RESTART_EXPLORER)),
+        Cmd::new(GO_DETAILS, l(k::TASKS_BAND_GO_DETAILS)),
+        Cmd::new(EXPAND_ROW, l(k::TASKS_BAND_EXPAND)),
+        Cmd::new(COLLAPSE_ROW, l(k::TASKS_BAND_COLLAPSE)),
+        Cmd::new(BAND_PRIORITY, l(k::TASKS_BAND_PRIORITY_PLAIN)),
+        Cmd::new(COLUMNS, l(k::TASKS_BAND_COLUMNS)),
+        Cmd::new(COPY_PERF_DATA, l(k::TASKS_PERF_COPY)),
+        with(Cmd::new(RUN_NEW, l(k::TASKS_RUN_TITLE)), "Ctrl+N")?,
     ];
     let mut table = CommandTable::new();
     for c in list {
@@ -152,20 +249,57 @@ pub fn table(lang: UiLang) -> Result<CommandTable, String> {
     Ok(table)
 }
 
+/// SORT_COL_1 .. SORT_COL_4: sorts by the nth visible column.
+fn sort_by_column(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId) {
+    let n = match id {
+        SORT_COL_1 => 0,
+        SORT_COL_2 => 1,
+        SORT_COL_3 => 2,
+        SORT_COL_4 => 3,
+        _ => return,
+    };
+    let Some(col) = s
+        .table
+        .columns()
+        .iter()
+        .filter(|c| c.visible && c.id != rows::COL_STATUS)
+        .nth(n)
+        .and_then(|c| rows::column_of(c.id))
+    else {
+        return;
+    };
+    s.v.set_sort(col);
+    let now = cx.now_ms();
+    s.run_pipeline(cx, now);
+}
+
 /// Event::Command(id): the handler of the module that owns it.
 pub fn dispatch(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId) {
     match id {
-        PAGE_PROCESSES | MORE => chrome::on_command(s, cx, id),
+        PAGE_PROCESSES | PAGE_DETAILS => details::on_page_command(s, cx, id),
+        PAGE_PERFORMANCE | MORE | RAIL_TOGGLE => chrome::on_command(s, cx, id),
+        COLUMNS => details::on_command(s, cx, id),
+        COPY_PERF_DATA => perf::on_command(s, cx, id),
+        RUN_NEW => run::on_command(s, cx, id),
+        _ if details::toggle_index(id).is_some() => details::on_command(s, cx, id),
+        // The Performance page has no search field to take the focus.
+        FIND if s.chrome.page() == crate::model::view::Page::Performance => {}
         FIND => search::on_command(s, cx, id),
         SAMPLE_NOW | PAUSE => view::on_command(s, cx, id),
         DENSITY_STANDARD | DENSITY_COMPACT | OPEN_WINDOWS_TM | REFRESH_HALF | REFRESH_ONE | REFRESH_TWO
-        | REFRESH_FIVE | REFRESH_PAUSED | ALWAYS_ON_TOP | OPEN_SORTED_AUTO | OPEN_SORTED_CPU | OPEN_SORTED_MEMORY => {
-            more_menu::on_command(s, cx, id)
+        | REFRESH_FIVE | REFRESH_PAUSED | ALWAYS_ON_TOP | OPEN_SORTED_AUTO | OPEN_SORTED_CPU | OPEN_SORTED_MEMORY
+        | ACCENT_COLOUR => more_menu::on_command(s, cx, id),
+        STRIP_AUTO | STRIP_LINE | STRIP_OFF => {
+            more_menu::on_command(s, cx, id);
+            strip::on_option(s, cx);
         }
         KEYS => keysheet::on_command(s, cx, id),
         VIEW_GROUPED | VIEW_TREE | VIEW_LIST => grouped::on_command(s, cx, id),
-        SORT_COL_1 | SORT_COL_2 | SORT_COL_3 | SORT_COL_4 => header::on_command(s, cx, id),
-        CLOSE_OR_END | END_NOW | END_TREE | REOPEN => actions::on_command(s, cx, id),
+        SORT_COL_1 | SORT_COL_2 | SORT_COL_3 | SORT_COL_4 => sort_by_column(s, cx, id),
+        CLOSE_OR_END | END_NOW | END_TREE | REOPEN | CLOSE_ONLY | END_ONLY => actions::on_command(s, cx, id),
+        EFFICIENCY | PRIO_HIGH | PRIO_ABOVE | PRIO_NORMAL | PRIO_BELOW | PRIO_LOW | PRIO_RESTORE | OPEN_PATH
+        | PROPERTIES | SEARCH_ONLINE | COPY_PATH | RESTART_EXPLORER | GO_DETAILS | EXPAND_ROW | COLLAPSE_ROW
+        | BAND_PRIORITY => band::on_command(s, cx, id),
         ABOUT => about::on_command(s, cx, id),
         RESTART_TO_UPDATE => updated::on_command(s, cx, id),
         _ => {}

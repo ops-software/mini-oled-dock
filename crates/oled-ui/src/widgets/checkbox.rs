@@ -109,11 +109,7 @@ impl Widget for Checkbox {
         let t = if self.enabled { cx.hover_t(id) } else { 0.0 };
         let on = self.checked || self.mixed;
         if on {
-            let fill = if self.enabled && cx.pressed(id) {
-                c.fill_selected_press
-            } else {
-                lerp_ink(c.fill_selected, c.fill_selected_hot, t)
-            };
+            let fill = super::toggle::accent_plate(&c, t, self.enabled && cx.pressed(id));
             cx.fill(r, radius, fill);
             if self.mixed {
                 let (bw, bh) = (cx.px(BAR_W), cx.px(BAR_H).max(1));
@@ -199,14 +195,14 @@ mod tests {
     fn checkbox_states() {
         // The box spans x 10..26, y 12..28.
         let mut h = harness(|_| {});
-        assert_eq!(px(&mut h, 14, 14), 16, "FILL_CONTROL");
+        assert_eq!(px(&mut h, 14, 14), 15, "FILL_CONTROL");
         h.hover(crate::geom::PointL { x: 18, y: 20 });
         h.advance(200);
         assert_eq!(px(&mut h, 14, 14), 28, "FILL_CONTROL_HOT");
         let mut h = harness(|c| c.set_checked(true));
-        assert_eq!(px(&mut h, 12, 20), 235, "FILL_SELECTED beside the tick");
+        assert_eq!(px(&mut h, 12, 20), 255, "accent_ui beside the tick");
         let mut h = harness(|c| c.set_mixed(true));
-        assert_eq!(px(&mut h, 12, 20), 235);
+        assert_eq!(px(&mut h, 12, 20), 255);
         assert_eq!(px(&mut h, 18, 20), 0, "the bar is FG_ON_SELECTED black on the plate");
         let mut h = harness(|c| c.set_enabled(false));
         assert!(px(&mut h, 14, 14) < 16, "the veil dims the box");

@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use super::list::{cmp_by_sort, named_decor};
+use super::list::{cmp_by_sort, hung_owners, named_decor};
 use super::rows::{proc_key, RowEntry};
 use super::view::View;
 use crate::app::resolver::NameBook;
@@ -15,7 +15,7 @@ pub struct TreeState {
     forest: Forest,
     stack: Vec<(u32, u16)>,
     kids: Vec<u32>,
-    /// The lower-cased image names of the rows, when the sort is by name.
+    /// The lower-cased names the rows show, when the sort is by name.
     lower: Vec<String>,
     /// A search stands: every node is built open (the search filter keeps what matches).
     query_open: bool,
@@ -36,11 +36,17 @@ pub fn build(v: &View, names: &NameBook, st: &mut TreeState, rows: &mut Vec<RowE
     forest(procs, &mut st.forest);
     let sort = v.sort();
     let mut ents: Vec<Option<RowEntry>> = procs.rows.iter().map(|p| Some(v.proc_entry(p))).collect();
+    // The labels first: the order by name follows the names the rows show.
+    let hung = hung_owners(v);
+    for (i, (p, e)) in procs.rows.iter().zip(&ents).enumerate() {
+        if let Some(e) = e {
+            v.set_decor(e.key, named_decor(v, names, i, p, &hung));
+        }
+    }
     st.lower.clear();
     if sort.column == ColumnId::Name {
         for p in &procs.rows {
-            let mut s = String::new();
-            v.proc_name(p.key, &mut s);
+            let mut s = v.shown_name(proc_key(p.key), p.key);
             s.make_ascii_lowercase();
             st.lower.push(s);
         }
@@ -75,9 +81,6 @@ pub fn build(v: &View, names: &NameBook, st: &mut TreeState, rows: &mut Vec<RowE
         let collapsed = !query_open && state.is_some_and(|s| s.tree_collapsed(e.key.0));
         e.expandable = has_kids;
         e.expanded = has_kids && !collapsed;
-        if let Some(d) = named_decor(v, names, i as usize, row) {
-            v.set_decor(e.key, d);
-        }
         rows.push(e);
         if has_kids && !collapsed {
             kids.clear();

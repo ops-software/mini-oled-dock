@@ -65,12 +65,16 @@ pub const WM_DOCK_CONFIG_APPLY: u32 = WM_APP + 15;
 /// dock's Start menu (`popup_startmenu`). wParam = 0, lParam = 0. Posted by the `hook` thread
 /// INSTEAD of the second `WM_DOCK_TOGGLE`. `main` calls `ui::open_start_menu()`.
 pub const WM_DOCK_START_MENU: u32 = WM_APP + 16;
-/// Popups, the quick-links menu and `--settings` -> dock window: open the Settings window (or bring
-/// the open one to the front). wParam = 0 (`SETTINGS_PAGE_LAUNCHER` from the launcher's Ctrl+,), lParam = 0. `main` calls
-/// `settings_window::open()`, or `open_at(Page::Launcher)` for the launcher's value.
+/// Popups, the quick-links menu, `--settings` and the suite apps (`oled_sys::docklink`, which repeats these numbers)
+/// -> dock window: open the Settings window (or bring the open one to the front). wParam = 0, or a page:
+/// `SETTINGS_PAGE_LAUNCHER` (the launcher's Ctrl+,), `SETTINGS_PAGE_APPEARANCE` (the apps' accent colour item); lParam = 0.
+/// `main` calls `settings_window::open()`, or `open_at` the page (`settings_page_of`); a value it does not know opens
+/// Settings as 0 does.
 pub const WM_DOCK_OPEN_SETTINGS: u32 = WM_APP + 40;
 /// wParam of `WM_DOCK_OPEN_SETTINGS`: open on the Launcher page.
 pub const SETTINGS_PAGE_LAUNCHER: usize = 1;
+/// wParam of `WM_DOCK_OPEN_SETTINGS`: open on the Appearance page.
+pub const SETTINGS_PAGE_APPEARANCE: usize = 2;
 /// update worker (`update` thread) -> UI: the update status changed. wParam = lParam = 0.
 /// Consecutive posts may be coalesced: re-read `update::status()`.
 pub const WM_DOCK_UPDATE: u32 = WM_APP + 17;
@@ -309,5 +313,17 @@ mod tests {
         let host = scan(include_str!("tray_host.rs"), "WM_HOST_", "u32", "WM_APP +");
         assert!(host.len() >= 6, "tray_host.rs scan found only {} WM_HOST_ ids", host.len());
         assert_distinct("tray_host.rs WM_HOST_", &host);
+    }
+
+    /// The suite apps post the Settings message with oled_sys::docklink's copy of these numbers.
+    #[test]
+    fn the_apps_link_posts_the_dock_numbers() {
+        use oled_sys::docklink;
+        assert_eq!(docklink::WM_DOCK_OPEN_SETTINGS, super::WM_DOCK_OPEN_SETTINGS);
+        assert_eq!(docklink::SETTINGS_PAGE_LAUNCHER, super::SETTINGS_PAGE_LAUNCHER);
+        assert_eq!(docklink::SETTINGS_PAGE_APPEARANCE, super::SETTINGS_PAGE_APPEARANCE);
+        assert_eq!(docklink::SettingsPage::AsItIs.wparam(), 0);
+        assert_eq!(docklink::SettingsPage::Launcher.wparam(), super::SETTINGS_PAGE_LAUNCHER);
+        assert_eq!(docklink::SettingsPage::Appearance.wparam(), super::SETTINGS_PAGE_APPEARANCE);
     }
 }

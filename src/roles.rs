@@ -172,6 +172,47 @@ pub(crate) fn gate(r: Role, elevated: Option<bool>) -> Gate {
     }
 }
 
+/// Where a role opts the process in to dark system menus (`oled_sys::darkmenu::init`, which loads uxtheme.dll): only
+/// where a menu Windows draws can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DarkMenus {
+    /// Before its first window: the dock's run, whose Settings window has a caption menu.
+    AtStart,
+    /// Only before the message box that reports the result (`CliReport::MessageBox`): that box's caption menu is the
+    /// one menu the run can show; with --quiet or a console it shows none.
+    BeforeReport,
+    /// Never: no window and no menu (the children of the dock, the watchdog, the roles that print or post).
+    Never,
+}
+
+/// The dark-menu rule of each role (`DarkMenus`). A parent that relaunches itself elevated shows nothing: `main` asks
+/// after the gate.
+pub(crate) fn dark_menus(r: Role) -> DarkMenus {
+    match r {
+        Role::Main | Role::Autostart => DarkMenus::AtStart,
+        Role::Install | Role::Uninstall | Role::Rollback | Role::Recover | Role::RecoverDryRun => {
+            DarkMenus::BeforeReport
+        }
+        Role::Watchdog
+        | Role::Restore
+        | Role::Settings
+        | Role::UpdateCheck
+        | Role::UpdateInstall
+        | Role::UpdateGuard
+        | Role::UpdateFetch
+        | Role::StartApps
+        | Role::StartSettings
+        | Role::StartIcons
+        | Role::LauncherFiles
+        | Role::Preview
+        | Role::ListApps
+        | Role::Version
+        | Role::Agent
+        | Role::UndoUser
+        | Role::SuiteSync => DarkMenus::Never,
+    }
+}
+
 /// Whether the process started without elevation waits for the elevated child `elevate_and_wait` starts. Never for the
 /// dock itself, --update-install and --rollback (they hand over to long-lived or replacing processes), and never from
 /// the installed `dock.exe`: a waiting parent keeps that image mapped, and the copy, the stop and the uninstaller would
@@ -454,6 +495,53 @@ mod tests {
         let relaunch = body.find("roles::elevate_and_wait(").expect("the relaunch");
         assert!(marked < body.find("roles::Gate::Elevate => {").expect("the Elevate arm") && marked < relaunch);
         assert!(body[marked..relaunch].contains("return std::process::ExitCode::from(autostart::EXIT_FAILED as u8);"));
+    }
+
+    /// Every role by name with its dark-menu rule, in `ALL`'s order; and `main` opts in only there: after the gate,
+    /// once before the dock's run and once before the CLI roles' report box, nowhere else.
+    #[test]
+    fn dark_menus_only_where_a_menu_can_show() {
+        use DarkMenus::{AtStart, BeforeReport, Never};
+        let table: [(Role, DarkMenus); 24] = [
+            (Role::Main, AtStart),
+            (Role::Autostart, AtStart),
+            (Role::Watchdog, Never),
+            (Role::Install, BeforeReport),
+            (Role::Uninstall, BeforeReport),
+            (Role::Rollback, BeforeReport),
+            (Role::Restore, Never),
+            (Role::Settings, Never),
+            (Role::UpdateCheck, Never),
+            (Role::UpdateInstall, Never),
+            (Role::UpdateGuard, Never),
+            (Role::UpdateFetch, Never),
+            (Role::StartApps, Never),
+            (Role::StartSettings, Never),
+            (Role::StartIcons, Never),
+            (Role::LauncherFiles, Never),
+            (Role::Preview, Never),
+            (Role::ListApps, Never),
+            (Role::Version, Never),
+            (Role::Agent, Never),
+            (Role::UndoUser, Never),
+            (Role::Recover, BeforeReport),
+            (Role::RecoverDryRun, BeforeReport),
+            (Role::SuiteSync, Never),
+        ];
+        for (i, (r, want)) in table.into_iter().enumerate() {
+            assert_eq!(placed(r), i, "{r:?} is in the table once, at its place in ALL");
+            assert_eq!(dark_menus(r), want, "{r:?}");
+        }
+        let main = include_str!("main.rs");
+        let calls: Vec<usize> = main.match_indices("oled_sys::darkmenu::init();").map(|(at, _)| at).collect();
+        assert_eq!(calls.len(), 2, "one opt-in for the dock's run, one for the report box");
+        let at = |s: &str| main.find(s).unwrap_or_else(|| panic!("{s}"));
+        let gate = at("match roles::gate(role, shell_thread::elevation()) {");
+        let report = at("if roles::dark_menus(role) == roles::DarkMenus::BeforeReport {");
+        let start = at("if roles::dark_menus(role) == roles::DarkMenus::AtStart {");
+        assert!(gate < report && report < calls[0] && calls[0] < at("MessageBoxW(None,"), "before the box only");
+        assert!(gate < start && start < calls[1] && calls[1] < at("let res = run(args);"), "before the dock's run");
+        assert!(!main.contains("uxtheme"), "no other way to the dark menus");
     }
 
     #[test]

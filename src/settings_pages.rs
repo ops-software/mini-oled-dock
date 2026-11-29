@@ -5,8 +5,8 @@
 //! `settings_view` lays the rows out and paints them, `settings_window` applies the effects.
 
 use crate::config::{
-    self, Background, BatteryShow, Config, DisplayMode, Language, Position, SizeRange, StartStyle, APP_ICON_SIZE,
-    APP_TEXT_SIZE, BACKGROUND_PRESETS, MODULE_SIZE, TRAY_ICON_SIZE,
+    self, Accent, Background, BatteryShow, Config, DisplayMode, Language, Position, SizeRange, StartStyle,
+    APP_ICON_SIZE, APP_TEXT_SIZE, BACKGROUND_PRESETS, MODULE_SIZE, TRAY_ICON_SIZE,
 };
 use crate::glyphs;
 use crate::i18n::{k, t};
@@ -17,6 +17,7 @@ use crate::ui::Screen;
 use crate::update::{Outcome, Phase, UpdateStatus};
 use crate::update_release::{release_page_url, safe_release_url};
 use oled_sys::i18n::S;
+use oled_ui::theme::{accent_check, AccentRefusal, Rgb, ACCENT_PRESETS};
 use std::borrow::Cow;
 
 #[path = "settings_safety.rs"]
@@ -238,6 +239,47 @@ pub(crate) struct Button {
     pub enabled: bool,
 }
 
+/// The colour a row of swatches sets: each names its own preset list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwatchSet {
+    /// The bar and popup background (`BACKGROUND_PRESETS`).
+    Background,
+    /// The accent of the suite's apps (`ACCENT_PRESETS`).
+    Accent,
+}
+
+impl SwatchSet {
+    /// Number of presets (the custom swatch comes after them).
+    pub(crate) fn len(self) -> usize {
+        match self {
+            SwatchSet::Background => BACKGROUND_PRESETS.len(),
+            SwatchSet::Accent => ACCENT_PRESETS.len(),
+        }
+    }
+
+    /// Colour of preset `k`.
+    pub(crate) fn rgb(self, k: usize) -> Option<(u32, u32, u32)> {
+        match self {
+            SwatchSet::Background => BACKGROUND_PRESETS.get(k).map(|(_, b)| b.rgb()),
+            SwatchSet::Accent => ACCENT_PRESETS.get(k).map(|(_, c)| Accent::from_theme(*c).rgb()),
+        }
+    }
+}
+
+/// What the Appearance page needs to know about the accent besides the config.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AccentView {
+    /// The accent's colour picker is open.
+    pub picker_open: bool,
+    /// Why the last custom pick was not saved.
+    pub refusal: Option<AccentRefusal>,
+    /// The colour under the open picker's knobs when it is not the saved one (a refused pick). Only the offline
+    /// renderer reads it: the window keeps the picker's own state.
+    pub pick: Option<Accent>,
+    /// Windows high contrast is on (the apps use its colours).
+    pub high_contrast: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     /// Group header; the value is drawn dim at the right.
@@ -263,12 +305,14 @@ pub(crate) enum Control {
         max: i32,
         unit: &'static str,
     },
-    /// The presets, then the custom swatch (index `BACKGROUND_PRESETS.len()`).
+    /// The presets of `set`, then the custom swatch (index `set.len()`).
     Swatches {
+        set: SwatchSet,
         selected: usize,
         picker_open: bool,
     },
-    Picker,
+    /// The colour picker of the swatches of `set`.
+    Picker(SwatchSet),
     Buttons(Vec<Button>),
     Chooser {
         open: bool,
@@ -319,6 +363,8 @@ pub(crate) struct Memory {
 pub(crate) struct Ctx<'a> {
     pub screens: &'a [Screen],
     pub picker_open: bool,
+    /// The accent row's state.
+    pub accent: AccentView,
     pub chooser_open: bool,
     pub tray: &'a [TrayRow],
     pub import: start_import::Status,
@@ -712,6 +758,35 @@ pub(crate) fn preset_index(bg: Background) -> Option<usize> {
     BACKGROUND_PRESETS.iter().position(|(_, p)| *p == bg)
 }
 
+/// Index of the accent preset equal to `a`.
+pub(crate) fn accent_preset_index(a: Accent) -> Option<usize> {
+    ACCENT_PRESETS.iter().position(|(_, p)| *p == a.theme_rgb())
+}
+
+/// The colour of the accent picker's hsv state.
+pub(crate) fn accent_of(hsv: (f32, f32, f32)) -> Accent {
+    let (r, g, b) = hsv_to_rgb(hsv.0, hsv.1, hsv.2);
+    Accent(r << 16 | g << 8 | b)
+}
+
+/// Why `a` cannot be the accent over `bg` (white is always allowed: it is the "no accent" value).
+pub(crate) fn accent_refusal(a: Accent, bg: Background) -> Option<AccentRefusal> {
+    if a == Accent::WHITE {
+        return None;
+    }
+    let (r, g, b) = bg.rgb();
+    accent_check(a.theme_rgb(), Rgb(r as u8, g as u8, b as u8)).err()
+}
+
+/// The line that says why a custom accent was refused.
+fn refusal_text(r: AccentRefusal) -> &'static str {
+    match r {
+        AccentRefusal::TooDark | AccentRefusal::LowOnSelection => t(k::SETTINGS_PAGES_ACCENT_TOO_DARK),
+        AccentRefusal::NearAttention => t(k::SETTINGS_PAGES_ACCENT_NEAR_ATTENTION),
+        AccentRefusal::NearDanger => t(k::SETTINGS_PAGES_ACCENT_NEAR_DANGER),
+    }
+}
+
 /// Swatch `k` (presets, then the custom one) is the current colour.
 #[cfg(test)]
 pub(crate) fn swatch_selected(bg: Background, k: usize) -> bool {
@@ -750,6 +825,7 @@ pub(crate) enum Edit {
     Flip(Setting),
     Slider(Slider, i32),
     Background(Background),
+    Accent(Accent),
     ResetSizes,
     /// Takes out the alias whose word has this `aliases::word_hash` (a list changed in between never loses another).
     RemoveLauncherAlias(u64),
@@ -763,6 +839,7 @@ pub(crate) fn apply_edit(c: &mut Config, e: Edit, screens: &[Screen]) {
         Edit::Flip(s) => flip(c, s),
         Edit::Slider(sl, v) => set_slider(c, sl, v),
         Edit::Background(b) => c.background = b,
+        Edit::Accent(a) => c.accent = a,
         Edit::ResetSizes => reset_sizes(c),
         Edit::RemoveLauncherAlias(h) => {
             crate::launcher::aliases::remove_by_hash(&mut c.launcher.aliases, h);
@@ -776,7 +853,7 @@ pub(crate) fn apply_edit(c: &mut Config, e: Edit, screens: &[Screen]) {
 pub(crate) enum Effect {
     None,
     Save(Edit),
-    TogglePicker,
+    TogglePicker(SwatchSet),
     ToggleChooser,
     TrayVisible { key: String, hidden: bool },
     TrustElevated(bool),
@@ -800,11 +877,12 @@ pub(crate) fn click(row: &Row, part: Option<usize>, ctx: &Ctx<'_>) -> Effect {
                 Effect::None
             }
         }
-        Control::Swatches { selected, .. } => match part {
-            Some(k) if k == BACKGROUND_PRESETS.len() => Effect::TogglePicker,
-            Some(k) if k < BACKGROUND_PRESETS.len() && *selected != k => {
-                Effect::Save(Edit::Background(BACKGROUND_PRESETS[k].1))
-            }
+        Control::Swatches { set, selected, .. } => match part {
+            Some(k) if k == set.len() => Effect::TogglePicker(*set),
+            Some(k) if k < set.len() && *selected != k => Effect::Save(match set {
+                SwatchSet::Background => Edit::Background(BACKGROUND_PRESETS[k].1),
+                SwatchSet::Accent => Edit::Accent(Accent::from_theme(ACCENT_PRESETS[k].1)),
+            }),
             _ => Effect::None,
         },
         Control::Buttons(buttons) => match part.and_then(|j| buttons.get(j)) {
@@ -1091,13 +1169,33 @@ fn appearance(c: &Config, ctx: &Ctx<'_>) -> Vec<Row> {
             glyphs::circle_shape,
             t(k::SETTINGS_PAGES_BACKGROUND),
             None,
-            Control::Swatches { selected: swatch, picker_open: ctx.picker_open },
+            Control::Swatches { set: SwatchSet::Background, selected: swatch, picker_open: ctx.picker_open },
         ),
     ];
     if ctx.picker_open {
-        v.push(Row { icon: None, label: String::new(), desc: None, control: Control::Picker });
+        v.push(Row { icon: None, label: String::new(), desc: None, control: Control::Picker(SwatchSet::Background) });
     }
     v.push(slider_row(glyphs::drop_shape, t(k::SETTINGS_PAGES_OPACITY), c, Slider::Opacity));
+    let accent = accent_preset_index(c.accent).unwrap_or(ACCENT_PRESETS.len());
+    v.push(row(
+        glyphs::window_shape,
+        t(k::SETTINGS_PAGES_ACCENT),
+        Some(t(k::SETTINGS_PAGES_ACCENT_HELP)),
+        Control::Swatches { set: SwatchSet::Accent, selected: accent, picker_open: ctx.accent.picker_open },
+    ));
+    // The picker comes first: a note appearing or going away while it is dragged must not move it.
+    if ctx.accent.picker_open {
+        v.push(Row { icon: None, label: String::new(), desc: None, control: Control::Picker(SwatchSet::Accent) });
+    }
+    let note = |text: &str| Row { icon: None, label: text.to_string(), desc: None, control: Control::Note };
+    if let Some(r) = ctx.accent.refusal {
+        v.push(note(refusal_text(r)));
+    } else if accent_refusal(c.accent, c.background).is_some() {
+        v.push(note(t(k::SETTINGS_PAGES_ACCENT_UNREADABLE)));
+    }
+    if ctx.accent.high_contrast {
+        v.push(note(t(k::SETTINGS_PAGES_ACCENT_HIGH_CONTRAST)));
+    }
     v.push(header(t(k::SETTINGS_PAGES_SIZES), None));
     v.push(slider_row(glyphs::square_shape, t(k::SETTINGS_PAGES_APP_ICONS), c, Slider::AppIcon));
     v.push(slider_row(glyphs::text_shape, t(k::SETTINGS_PAGES_APP_NAMES), c, Slider::AppText));
@@ -1481,6 +1579,7 @@ mod tests {
         Ctx {
             screens,
             picker_open: false,
+            accent: AccentView::default(),
             chooser_open: false,
             tray: &[],
             import: start_import::Status::Idle,
@@ -1774,8 +1873,13 @@ mod tests {
         let r = rows(Page::Appearance, &c, &ctx(&[], &st));
         assert!(matches!(r[0].control, Control::Preview));
         assert_eq!(r.iter().filter(|r| matches!(r.control, Control::Header { .. })).count(), 3);
-        assert!(r.iter().any(|r| r.control == Control::Swatches { selected: 0, picker_open: false }));
-        assert!(!r.iter().any(|r| r.control == Control::Picker));
+        assert!(r
+            .iter()
+            .any(|r| r.control == Control::Swatches { set: SwatchSet::Background, selected: 0, picker_open: false }));
+        assert!(r
+            .iter()
+            .any(|r| r.control == Control::Swatches { set: SwatchSet::Accent, selected: 0, picker_open: false }));
+        assert!(!r.iter().any(|r| matches!(r.control, Control::Picker(_))));
         let reset = r
             .iter()
             .find_map(|r| match &r.control {
@@ -1789,10 +1893,185 @@ mod tests {
         let mut cx = ctx(&[], &st);
         cx.picker_open = true;
         let r = rows(Page::Appearance, &c, &cx);
-        let k =
-            r.iter().position(|r| matches!(r.control, Control::Swatches { selected: 7, picker_open: true })).unwrap();
-        assert_eq!(r[k + 1].control, Control::Picker);
+        let k = r
+            .iter()
+            .position(|r| matches!(r.control, Control::Swatches { selected: 7, picker_open: true, .. }))
+            .unwrap();
+        assert_eq!(r[k + 1].control, Control::Picker(SwatchSet::Background));
         assert!(r.iter().any(|r| matches!(&r.control, Control::Buttons(b) if b[0].enabled)));
+    }
+
+    fn accent_notes(c: &Config, view: AccentView) -> Vec<String> {
+        let st = idle();
+        let mut cx = ctx(&[], &st);
+        cx.accent = view;
+        let r = rows(Page::Appearance, c, &cx);
+        let k = r.iter().position(|r| matches!(r.control, Control::Swatches { set: SwatchSet::Accent, .. })).unwrap();
+        r[k + 1..]
+            .iter()
+            .take_while(|r| r.control == Control::Note || matches!(r.control, Control::Picker(_)))
+            .filter(|r| r.control == Control::Note)
+            .map(|r| r.label.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_accent_row_sits_under_background_and_opacity() {
+        let st = idle();
+        let r = rows(Page::Appearance, &Config::default(), &ctx(&[], &st));
+        let at = |f: &dyn Fn(&Control) -> bool| r.iter().position(|r| f(&r.control)).unwrap();
+        let bg = at(&|c| matches!(c, Control::Swatches { set: SwatchSet::Background, .. }));
+        let op = at(&|c| matches!(c, Control::Slider { slider: Slider::Opacity, .. }));
+        let ac = at(&|c| matches!(c, Control::Swatches { set: SwatchSet::Accent, .. }));
+        assert!(bg < op && op < ac);
+        assert_eq!(r[ac].label, crate::i18n::with_italian(false, || t(k::SETTINGS_PAGES_ACCENT)));
+        assert_eq!(r[ac].desc.as_deref(), Some(t(k::SETTINGS_PAGES_ACCENT_HELP)));
+        // The default accent is the first swatch; every preset selects its own.
+        for (k, (_, rgb)) in ACCENT_PRESETS.iter().enumerate() {
+            let c = Config { accent: Accent::from_theme(*rgb), ..Config::default() };
+            let r = rows(Page::Appearance, &c, &ctx(&[], &st));
+            assert!(r.iter().any(
+                |r| matches!(r.control, Control::Swatches { set: SwatchSet::Accent, selected, .. } if selected == k)
+            ));
+        }
+        let c = Config { accent: Accent(0x123456), ..Config::default() };
+        let r = rows(Page::Appearance, &c, &ctx(&[], &st));
+        assert!(r.iter().any(|r| matches!(r.control, Control::Swatches { set: SwatchSet::Accent, selected: 5, .. })));
+    }
+
+    #[test]
+    fn the_accent_picker_row_follows_its_swatches() {
+        let st = idle();
+        let mut cx = ctx(&[], &st);
+        cx.accent.picker_open = true;
+        let r = rows(Page::Appearance, &Config::default(), &cx);
+        let k = r.iter().position(|r| matches!(r.control, Control::Swatches { set: SwatchSet::Accent, .. })).unwrap();
+        assert!(matches!(r[k].control, Control::Swatches { picker_open: true, .. }));
+        assert_eq!(r[k + 1].control, Control::Picker(SwatchSet::Accent));
+        assert!(!r.iter().any(|r| r.control == Control::Picker(SwatchSet::Background)));
+    }
+
+    #[test]
+    fn the_accent_picker_row_does_not_move_when_a_note_comes_and_goes() {
+        let st = idle();
+        let faded = Config { background: Background(0xC0C0C0), accent: Accent(0x123456), ..Config::default() };
+        let at = |c: &Config, refusal: Option<AccentRefusal>| {
+            let mut cx = ctx(&[], &st);
+            cx.accent = AccentView { picker_open: true, refusal, ..AccentView::default() };
+            let r = rows(Page::Appearance, c, &cx);
+            r.iter().position(|r| r.control == Control::Picker(SwatchSet::Accent)).unwrap()
+        };
+        let plain = Config::default();
+        let base = at(&plain, None);
+        assert_eq!(at(&plain, Some(AccentRefusal::TooDark)), base);
+        assert_eq!(at(&plain, None), base);
+        assert_eq!(at(&faded, None), at(&faded, Some(AccentRefusal::NearDanger)));
+        let mut cx = ctx(&[], &st);
+        cx.accent = AccentView { picker_open: true, high_contrast: true, ..AccentView::default() };
+        let r = rows(Page::Appearance, &plain, &cx);
+        assert_eq!(r.iter().position(|r| r.control == Control::Picker(SwatchSet::Accent)).unwrap(), base);
+    }
+
+    #[test]
+    fn the_accent_row_says_why_a_pick_was_refused() {
+        let c = Config::default();
+        assert!(accent_notes(&c, AccentView::default()).is_empty());
+        for (why, key) in [
+            (AccentRefusal::TooDark, k::SETTINGS_PAGES_ACCENT_TOO_DARK),
+            (AccentRefusal::LowOnSelection, k::SETTINGS_PAGES_ACCENT_TOO_DARK),
+            (AccentRefusal::NearAttention, k::SETTINGS_PAGES_ACCENT_NEAR_ATTENTION),
+            (AccentRefusal::NearDanger, k::SETTINGS_PAGES_ACCENT_NEAR_DANGER),
+        ] {
+            let v = AccentView { refusal: Some(why), ..AccentView::default() };
+            assert_eq!(accent_notes(&c, v), [t(key)], "{why:?}");
+        }
+        assert_eq!(
+            crate::i18n::with_italian(true, || accent_notes(
+                &c,
+                AccentView { refusal: Some(AccentRefusal::NearDanger), ..AccentView::default() }
+            )),
+            ["Troppo vicino al rosso"]
+        );
+        assert_eq!(
+            crate::i18n::with_italian(true, || accent_notes(
+                &c,
+                AccentView { refusal: Some(AccentRefusal::TooDark), ..AccentView::default() }
+            )),
+            ["Troppo scuro su questo sfondo"]
+        );
+        assert_eq!(
+            crate::i18n::with_italian(true, || accent_notes(
+                &c,
+                AccentView { refusal: Some(AccentRefusal::NearAttention), ..AccentView::default() }
+            )),
+            ["Troppo vicino all'arancione di attenzione"]
+        );
+    }
+
+    #[test]
+    fn a_saved_accent_the_background_made_unreadable_says_so() {
+        let ok = Config { accent: Accent::from_theme(ACCENT_PRESETS[3].1), ..Config::default() };
+        assert!(accent_notes(&ok, AccentView::default()).is_empty());
+        let faded = Config { background: Background(0xC0C0C0), ..ok };
+        assert_eq!(accent_notes(&faded, AccentView::default()), [t(k::SETTINGS_PAGES_ACCENT_UNREADABLE)]);
+        assert_eq!(
+            crate::i18n::with_italian(true, || accent_notes(&faded, AccentView::default())),
+            ["Non leggibile su questo sfondo: si usa il bianco"]
+        );
+        // White is the fallback itself: never reported.
+        let white = Config { background: Background(0xC0C0C0), ..Config::default() };
+        assert!(accent_notes(&white, AccentView::default()).is_empty());
+        // A fresh refusal takes the place of the older note.
+        let v = AccentView { refusal: Some(AccentRefusal::NearDanger), ..AccentView::default() };
+        assert_eq!(accent_notes(&faded, v), [t(k::SETTINGS_PAGES_ACCENT_NEAR_DANGER)]);
+    }
+
+    #[test]
+    fn high_contrast_adds_a_line_and_the_row_stays_editable() {
+        let c = Config::default();
+        let v = AccentView { high_contrast: true, ..AccentView::default() };
+        assert_eq!(accent_notes(&c, v), [t(k::SETTINGS_PAGES_ACCENT_HIGH_CONTRAST)]);
+        assert_eq!(
+            crate::i18n::with_italian(true, || accent_notes(&c, v)),
+            ["Con il contrasto elevato di Windows si usano i suoi colori"]
+        );
+        let st = idle();
+        let mut cx = ctx(&[], &st);
+        cx.accent = v;
+        let r = rows(Page::Appearance, &c, &cx);
+        let ac = r.iter().find(|r| matches!(r.control, Control::Swatches { set: SwatchSet::Accent, .. })).unwrap();
+        assert_eq!(click(ac, Some(1), &cx), Effect::Save(Edit::Accent(Accent::from_theme(ACCENT_PRESETS[1].1))));
+    }
+
+    #[test]
+    fn the_accent_gates_run_against_the_background() {
+        for (_, rgb) in ACCENT_PRESETS {
+            for (_, bg) in BACKGROUND_PRESETS {
+                assert_eq!(accent_refusal(Accent::from_theme(rgb), bg), None);
+            }
+        }
+        assert_eq!(accent_refusal(Accent::WHITE, Background(0xC0C0C0)), None);
+        assert_eq!(accent_refusal(Accent(0x2A4FB0), Background::BLACK), Some(AccentRefusal::TooDark));
+        assert_eq!(accent_refusal(Accent(0xFF8C00), Background::BLACK), Some(AccentRefusal::NearAttention));
+        assert_eq!(accent_refusal(Accent(0xFF453A), Background::BLACK), Some(AccentRefusal::NearDanger));
+    }
+
+    #[test]
+    fn an_accent_edit_sets_only_the_accent() {
+        let mut c = Config::default();
+        apply_edit(&mut c, Edit::Accent(Accent(0x6CB6FF)), &[]);
+        assert_eq!(c, Config { accent: Accent(0x6CB6FF), ..Config::default() });
+    }
+
+    #[test]
+    fn the_picker_colour_is_the_hsv_state() {
+        for rgb in [0x6CB6FFu32, 0xB4A2FF, 0xFFFFFF, 0x123456] {
+            assert_eq!(accent_of(rgb_to_hsv(Accent(rgb).rgb())), Accent(rgb));
+        }
+        assert_eq!(SwatchSet::Accent.len(), ACCENT_PRESETS.len());
+        assert_eq!(SwatchSet::Background.len(), BACKGROUND_PRESETS.len());
+        assert_eq!(SwatchSet::Accent.rgb(1), Some((0x6C, 0xB6, 0xFF)));
+        assert_eq!(SwatchSet::Accent.rgb(5), None);
     }
 
     #[test]
@@ -1849,10 +2128,17 @@ mod tests {
         assert_eq!(click(&t, None, &cx), Effect::Save(Edit::Flip(Setting::AutoHide)));
         let off = row(Control::Toggle { setting: Setting::BatteryInside, on: false, enabled: false });
         assert_eq!(click(&off, None, &cx), Effect::None);
-        let sw = row(Control::Swatches { selected: 0, picker_open: false });
-        assert_eq!(click(&sw, Some(7), &cx), Effect::TogglePicker);
+        let sw = row(Control::Swatches { set: SwatchSet::Background, selected: 0, picker_open: false });
+        assert_eq!(click(&sw, Some(7), &cx), Effect::TogglePicker(SwatchSet::Background));
         assert_eq!(click(&sw, Some(0), &cx), Effect::None);
         assert_eq!(click(&sw, Some(1), &cx), Effect::Save(Edit::Background(BACKGROUND_PRESETS[1].1)));
+        let ac = row(Control::Swatches { set: SwatchSet::Accent, selected: 0, picker_open: false });
+        assert_eq!(click(&ac, Some(5), &cx), Effect::TogglePicker(SwatchSet::Accent));
+        assert_eq!(click(&ac, Some(0), &cx), Effect::None);
+        assert_eq!(click(&ac, Some(6), &cx), Effect::None);
+        for (k, (_, rgb)) in ACCENT_PRESETS.iter().enumerate().skip(1) {
+            assert_eq!(click(&ac, Some(k), &cx), Effect::Save(Edit::Accent(Accent::from_theme(*rgb))));
+        }
         let b = row(Control::Buttons(vec![
             Button { action: Action::ResetSizes, text: "Reset".into(), enabled: true },
             Button { action: Action::OpenLog, text: "Open".into(), enabled: false },

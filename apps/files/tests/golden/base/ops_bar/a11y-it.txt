@@ -5,10 +5,7 @@ TabList
 Button "Indietro · Alt+←" [disabled]
 Button "Avanti · Alt+→" [disabled]
 Button "Su a made-up · Alt+↑" [focusable]
-Button "Nuovo" [focusable]
-Button "Ordina" [focusable]
-Button "Visualizza" [focusable]
-Button "Altro" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] ""
 Toolbar "Percorso"
   Link "C:" [focusable]
   Button "Sottocartelle"
@@ -17,15 +14,25 @@ Toolbar "Percorso"
   Link "documents" [focusable]
   Button "Sottocartelle"
   Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [focusable]
+  Button "Copia" [focusable]
+  Button "Incolla" [disabled]
+  Button "Rinomina" [disabled]
+  Button "Elimina" [focusable]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
 Tree
+  TreeItem "Home" [focusable] level 1
   Label "Questo PC"
-  TreeItem "System (C:)" [focusable, selected, expandable] level 1
+  TreeItem "System (C:)" [focusable, expandable] level 1
   TreeItem "Data (D:)" [focusable, expandable] level 1
   Label "Rete"
   TreeItem "Share (Z:)" [focusable, expandable] level 1
-  TreeItem "Rete ↗" [focusable] level 1
-  TreeItem "Cestino ↗" [focusable] level 1
-Splitter "Ridimensiona i riquadri" [focusable] 25%
+  TreeItem "Rete" [focusable] level 1
+  TreeItem "Cestino" [focusable] level 1
+Splitter "Ridimensiona i riquadri" [focusable] 28%
 ColumnHeader "Nome" [focusable]
 ColumnHeader "Ultima modifica" [focusable]
 ColumnHeader "Tipo" [focusable]
@@ -40,8 +47,10 @@ Table "Nome" 7 of 9
   Row "report-final-v2.pdf" [focusable, selected] 7 of 9
   Row "report-final-v3.pdf" [focusable, selected] 8 of 9
   Row "setup-tool-1.4.2.exe" [focusable, selected] 9 of 9
+Label "384 GB liberi di 1,81 TB"
+Label "System (C:)"
 Label "9 elementi"
-Label " · 3 selezionati · 77,5 MB"
+Label "3 selezionati, 77,5 MB"
 Label "Questi 2 elementi non possono andare nel Cestino e verranno eliminati definitivamente"
 Button "Elimina (Invio)" [focusable]
 Button "Annulla (Esc)" [focusable]

@@ -10,6 +10,7 @@ use oled_ui::cx::{EventCx, LayoutCx, PaintCx};
 use oled_ui::event::{Event, Reply};
 use oled_ui::geom::{RectP, SizeL, SizeP};
 use oled_ui::gfx::image::IconBitmap;
+use oled_ui::glyph::Glyph;
 use oled_ui::host::AppMsg;
 use oled_ui::model::{
     Align, Badge, CellKind, CellOut, ColId, Column, FgRole, HeatStep, IconRef, ListModel, RowAction, RowKey, RowMotion,
@@ -19,6 +20,8 @@ use oled_ui::node::WidgetId;
 use oled_ui::screen::{Screen, Widget};
 use oled_ui::strings::UiLang;
 use oled_ui::text::Trim;
+use oled_ui::theme::Ink;
+use oled_ui::tokens::{RES_CPU, RES_MEM};
 use oled_ui::widgets::VirtualTable;
 
 /// One row of the demo model: every look a row can have.
@@ -41,6 +44,12 @@ pub struct Row {
     pub note: Option<&'static str>,
     pub action: bool,
     pub icon: Option<u32>,
+    /// Hidden item: icon and name at half alpha.
+    pub hidden: bool,
+    /// The heat step (0..=4) of the size column, in the hue mode.
+    pub heat2: u8,
+    /// A section's totals for the size and CPU columns.
+    pub total: Option<(&'static str, &'static str)>,
 }
 
 /// The demo model: stored rows, or `synthetic` generated ones (no storage: a hundred thousand rows cost nothing).
@@ -53,7 +62,18 @@ pub struct Demo {
     pub action_label: &'static str,
     /// One row painted in motion (a slide and a fade), by row index.
     pub motion: Option<(usize, RowMotion)>,
+    /// The hover hint of every row.
+    pub hint: Option<&'static str>,
+    /// The hues of the size and CPU columns: their heat is drawn in the hue mode (steps 0 to 4).
+    pub hues: Option<(Ink, Ink)>,
+    /// The glyph of the inline action.
+    pub action_glyph: Option<Glyph>,
     icons: Vec<IconBitmap>,
+}
+
+/// The sample hues of the resource columns.
+pub fn sample_hues() -> (Ink, Ink) {
+    (Ink::solid(RES_MEM.0, RES_MEM.1, RES_MEM.2), Ink::solid(RES_CPU.0, RES_CPU.1, RES_CPU.2))
 }
 
 impl Demo {
@@ -65,6 +85,9 @@ impl Demo {
             ext_spans: false,
             action_label: "Close",
             motion: None,
+            hint: None,
+            hues: None,
+            action_glyph: None,
             icons: icons(),
         }
     }
@@ -160,6 +183,10 @@ impl ListModel for Demo {
 }
 
 impl TableModel for Demo {
+    fn hover_hint(&self, _row: usize) -> Option<oled_ui::node::Text> {
+        self.hint.map(Cow::Borrowed)
+    }
+
     fn motion(&self, row: usize) -> RowMotion {
         self.motion.filter(|(r, _)| *r == row).map_or(RowMotion::NONE, |(_, m)| m)
     }
@@ -167,7 +194,14 @@ impl TableModel for Demo {
     fn cell(&self, row: usize, col: ColId, out: &mut CellOut) {
         let r = self.row(row);
         if r.section && col.0 != 0 {
-            out.set_text(CellKind::Text, "");
+            match (r.total, col.0) {
+                (Some((size, _)), 1) => out.set_text(CellKind::Bytes, size),
+                (Some((_, cpu)), 2) => out.set_text(CellKind::Percent, cpu),
+                _ => out.set_text(CellKind::Text, ""),
+            };
+            if r.total.is_some() {
+                out.align = Align::Decimal;
+            }
             return;
         }
         match col.0 {
@@ -176,6 +210,7 @@ impl TableModel for Demo {
                 out.icon = r.icon.map(IconRef);
                 out.badge = r.badge;
                 out.cut = r.cut;
+                out.dim_icon = r.hidden;
                 out.trim = Trim::Middle { tail: 10 };
                 if self.ext_spans {
                     if let Some(dot) = r.name.rfind('.') {
@@ -190,16 +225,27 @@ impl TableModel for Demo {
                         label: Cow::Borrowed(self.action_label),
                         command: CommandId(100 + (r.key % 1000) as u32),
                     });
+                    out.action_glyph = self.action_glyph;
                 }
             }
             1 => {
                 out.set_text(CellKind::Bytes, &size_text(r.size));
                 out.align = Align::Decimal;
+                if let Some((hue, _)) = self.hues {
+                    out.heat = Some(HeatStep(r.heat2));
+                    out.heat_hue = Some(hue);
+                }
             }
             2 => {
                 out.set_text(CellKind::Percent, &format!("{:.1}%", r.cpu));
                 out.align = Align::Decimal;
-                out.heat = (r.heat > 0).then_some(HeatStep(r.heat));
+                match self.hues {
+                    Some((_, hue)) => {
+                        out.heat = Some(HeatStep(r.heat));
+                        out.heat_hue = Some(hue);
+                    }
+                    None => out.heat = (r.heat > 0).then_some(HeatStep(r.heat)),
+                }
                 out.fg = FgRole::Secondary;
             }
             _ => {
@@ -401,22 +447,169 @@ pub fn select(keys: &[u64]) -> Selection {
     s
 }
 
+/// The files list in the A look: runs of selection, a cut and a hidden row, a row with no icon among the others (the
+/// icon column stays), a folder with children, every badge.
+pub fn list_files_rows() -> Vec<Row> {
+    let mut rows = files_rows();
+    rows[5].icon = None;
+    rows[6].cut = false;
+    rows[7].fresh = false;
+    rows[3].hidden = true;
+    rows[6].hidden = false;
+    rows[6].cut = true;
+    rows
+}
+
+/// The tasks list in the A look: three sections with counts and totals, tree rows, heat 0 to 4 in two hues.
+pub fn list_tasks_rows() -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let section = |key: u64, name: &str, count: &'static str, total: (&'static str, &'static str)| Row {
+        key,
+        name: name.into(),
+        section: true,
+        expandable: true,
+        expanded: true,
+        note: Some(count),
+        total: Some(total),
+        ..Row::default()
+    };
+    rows.push(section(1000, "Apps", "6", ("2.6 GB", "31%")));
+    for (i, n) in ["browser", "editor", "terminal", "mixer", "player", "chat"].iter().enumerate() {
+        let mut r = named(i as u64, n);
+        r.heat = i as u8 % 5;
+        r.heat2 = (4 - i as u8 % 5) % 5;
+        r.action = true;
+        rows.push(r);
+    }
+    rows[1].expandable = true;
+    rows[1].expanded = true;
+    for i in 0..2 {
+        let mut c = named(20 + i, "renderer");
+        c.depth = 1;
+        c.heat = 2;
+        c.heat2 = 3;
+        rows.push(c);
+    }
+    rows[4].note = Some("Not responding");
+    rows[4].error = true;
+    rows.push(section(1001, "Background", "4", ("612 MB", "2%")));
+    for (i, n) in ["indexer", "updater", "sync", "audio-host"].iter().enumerate() {
+        let mut r = named(40 + i as u64, n);
+        r.heat = if i == 0 { 4 } else { i as u8 % 2 };
+        r.heat2 = i as u8;
+        rows.push(r);
+    }
+    rows.push(section(1002, "Windows", "2", ("120 MB", "0%")));
+    rows.push(named(60, "session-host"));
+    rows
+}
+
 const SIZE: SizeL = SizeL { w: 720, h: 540 };
 
 pub fn page(lang: UiLang) -> Option<Page> {
-    let mut files = Demo::new(files_rows());
+    let mut files = Demo::new(list_files_rows());
     files.ext_spans = true;
-    let mut top = VirtualTable::new(WidgetId(1), files, columns(lang), SelectionMode::Multi, TableStyle::FILES)
+    files.hint = Some("Double-click to open");
+    let mut top = VirtualTable::new(WidgetId(1), files, columns(lang), SelectionMode::Multi, TableStyle::FILES_LIST)
         .with_selection(select(&[1, 2, 3, 6, 7]))
         .with_focused(RowKey(2));
     top.set_label(s(lang, "Files", "File"));
     let mut cols = columns(lang);
     cols.truncate(3);
-    let tasks = Demo::new(tasks_rows());
-    let mut bottom = VirtualTable::new(WidgetId(2), tasks, cols, SelectionMode::Multi, TableStyle::TASKS)
+    cols[1].align = Align::End;
+    cols[2].align = Align::End;
+    let mut tasks = Demo::new(list_tasks_rows());
+    tasks.hues = Some(sample_hues());
+    tasks.action_glyph = Some(Glyph::LineClose);
+    let mut bottom = VirtualTable::new(WidgetId(2), tasks, cols, SelectionMode::Multi, TableStyle::TASKS_LIST)
         .with_selection(select(&[2, 20]))
         .with_focused(RowKey(2));
+    let (mem, cpu) = sample_hues();
+    bottom.set_legends(vec![(ColId(1), mem), (ColId(2), cpu)]);
     bottom.set_label(s(lang, "Tasks", "Attivita"));
     let screen = Tables::new(vec![((16, 16, 688, 292), top), ((16, 324, 688, 200), bottom)]);
     Some(Page { name: "table", size: SIZE, states: 1, screen: Box::new(screen) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oled_ui::geom::PointL;
+    use oled_ui::harness::Harness;
+    use oled_ui::theme::Tokens;
+
+    fn scene(dpi: u32, f: impl FnOnce(&mut Harness<Box<dyn Screen>>)) -> oled_ui::harness::Image {
+        let p = page(UiLang::EN).unwrap();
+        let mut h = Harness::new(p.screen, p.size, dpi, Tokens::oled());
+        f(&mut h);
+        h.render()
+    }
+
+    fn lit(img: &oled_ui::harness::Image, x0: u32, x1: u32, y0: u32, y1: u32) -> usize {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| img.px[(y * img.w + x) as usize] & 0xFF > 90)
+            .count()
+    }
+
+    /// The states a still page cannot show, one scene each; written as PNG files when TABLE_SCENES_DIR names a folder.
+    #[test]
+    fn the_interactive_states_have_scenes() {
+        let at = |x, y| PointL { x, y };
+        // The hover hint of the files list: row 1 is y 80..112.
+        let rest = scene(96, |h| {
+            h.hover(at(300, 96));
+            h.advance(100);
+        });
+        let hint = scene(96, |h| {
+            h.hover(at(300, 96));
+            h.advance(600);
+        });
+        assert!(lit(&hint, 230, 420, 84, 110) > lit(&rest, 230, 420, 84, 110) + 20, "the hint shows after the delay");
+        // The inline action of the tasks list on a hovered row, and on the keyboard-current one.
+        let hot = scene(96, |h| {
+            h.hover(at(300, 444));
+            h.advance(300);
+        });
+        let kbd = scene(96, |h| {
+            h.key("Tab").key("Tab").key("Tab").key("Tab");
+            h.key("Down");
+            h.hover(at(700, 20));
+            h.advance(300);
+        });
+        let act = scene(96, |h| {
+            h.key("Tab").key("Tab").key("Tab").key("Tab");
+            h.key("Down").key("Tab");
+            h.hover(at(700, 20));
+            h.advance(300);
+        });
+        let header = scene(96, |h| {
+            h.hover(at(450, 340));
+            h.advance(200);
+        });
+        let section = scene(96, |h| {
+            h.hover(at(120, 380));
+            h.advance(200);
+        });
+        let hi = scene(192, |h| {
+            h.hover(at(300, 444));
+            h.advance(300);
+        });
+        if let Ok(dir) = std::env::var("TABLE_SCENES_DIR") {
+            for (name, img) in [
+                ("hint", &hint),
+                ("action-hover", &hot),
+                ("action-keyboard", &kbd),
+                ("action-focused", &act),
+                ("header-hover", &header),
+                ("section-hover", &section),
+                ("action-hover-192", &hi),
+            ] {
+                img.write_png(&std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+            }
+        }
+        assert_ne!(hot.px, kbd.px);
+        assert_ne!(kbd.px, act.px);
+        assert_ne!(header.px, section.px);
+    }
 }

@@ -7,12 +7,12 @@ use oled_ui::cx::{EventCx, LayoutCx, PaintCx};
 use oled_ui::event::{Event, Reply};
 use oled_ui::geom::{RectP, SizeL, SizeP};
 use oled_ui::model::FgRole;
-use oled_ui::node::WidgetId;
+use oled_ui::node::{Text, WidgetId};
 use oled_ui::screen::{Screen, Widget};
 use oled_ui::strings::UiLang;
 use oled_ui::widgets::StatusLine;
 
-const SIZE: SizeL = SizeL { w: 560, h: 160 };
+const SIZE: SizeL = SizeL { w: 560, h: 268 };
 
 struct Lines {
     lines: Vec<StatusLine>,
@@ -45,7 +45,7 @@ impl Screen for Lines {
     }
 }
 
-/// The page: two status lines and two notices.
+/// The page: two status lines and two notices, then two lines in the click look and a notice.
 pub fn page(lang: UiLang) -> Option<Page> {
     let mut files = StatusLine::new(WidgetId(1));
     files.set_items(vec![
@@ -65,7 +65,33 @@ pub fn page(lang: UiLang) -> Option<Page> {
         );
         l
     };
-    let lines = vec![files, tasks, notice(3, true), notice(4, false)];
+    let click_line = |id: u32, items: Vec<(Text, FgRole)>| {
+        let mut l = StatusLine::new(WidgetId(id)).with_click_look();
+        l.set_items(items);
+        l
+    };
+    let lines = vec![
+        files,
+        tasks,
+        notice(3, true),
+        notice(4, false),
+        click_line(
+            5,
+            vec![
+                (s(lang, "1,204 items", "1.204 elementi"), FgRole::Secondary),
+                (s(lang, "3 selected", "3 selezionati"), FgRole::Secondary),
+                (s(lang, "412 MB", "412 MB"), FgRole::Secondary),
+            ],
+        ),
+        click_line(
+            6,
+            vec![
+                (s(lang, "142 processes", "142 processi"), FgRole::Secondary),
+                (s(lang, "Paused", "In pausa"), FgRole::Attention),
+            ],
+        ),
+        notice(7, true).with_click_look(),
+    ];
     Some(Page {
         name: "status",
         size: SIZE,

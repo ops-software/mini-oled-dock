@@ -3,23 +3,28 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use oled_ui::art::Art;
 use oled_ui::gfx::image::IconBitmap;
 use oled_ui::model::{
     Align, Badge, CellKind, CellOut, ColId, FgRole, IconRef, ListModel, RowKey, Selection, TableModel,
 };
+use oled_ui::node::Text;
 use oled_ui::text::Trim;
 use oled_ui::theme::TypeRole;
 use oled_ui::UiLang;
 
+use crate::clip_files::CutNames;
 use crate::format::{Fmt, LocalTime};
+use crate::icons::{art_at, art_index, file_art, ArtBook};
+use crate::knownfolders::{art_by_child_name, KnownFolders};
 use crate::listing::collate::wtf8_to_utf16;
 use crate::listing::{
     rescan_merge, Anchor, ApplyStats, Batch, Diff, Entry, EntryId, EntryStore, EnumError, Gen, GroupBy, IdMap, SortDir,
-    SortDone, SortJob, SortKey, Visibility, WidePath,
+    SortDone, SortJob, SortKey, ViewFilter, Visibility, WidePath,
 };
 use crate::tr::{gen, k, t};
 use crate::types::TypeNames;
@@ -47,6 +52,10 @@ pub trait Listing {
     fn sort_job(&self, key: SortKey, dir: SortDir) -> SortJob;
     fn adopt(&mut self, done: SortDone);
     fn set_visibility(&mut self, v: Visibility);
+    /// Narrows the order to a name search and a set of families.
+    fn set_view_filter(&mut self, v: ViewFilter);
+    /// The entries the options' visibility lets through, before the view filter narrows them.
+    fn unfiltered_len(&self) -> u32;
     fn needs_compact(&self) -> bool;
     fn compact(&mut self) -> IdMap;
     /// Overflow rescan, tab revalidation, the navigation cache: by name, survivors keep their ids.
@@ -116,6 +125,12 @@ impl Listing for EntryStore {
     fn set_visibility(&mut self, v: Visibility) {
         EntryStore::set_visibility(self, v);
     }
+    fn set_view_filter(&mut self, v: ViewFilter) {
+        EntryStore::set_view_filter(self, v);
+    }
+    fn unfiltered_len(&self) -> u32 {
+        EntryStore::unfiltered_len(self)
+    }
     fn needs_compact(&self) -> bool {
         EntryStore::needs_compact(self)
     }
@@ -164,12 +179,12 @@ impl Default for ViewOpts {
     }
 }
 
-/// An icon the table holds: a class icon by extension, an item's own icon, or the folder icon.
+/// A Windows icon the table holds: a class icon by extension or an item's own icon. Folders, drives and the file
+/// families draw the window's art (ArtBook) instead.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IconKey {
     Class(Box<[u8]>),
     Item(EntryId),
-    Folder,
 }
 
 /// File attribute bits and reparse tags the cells read (attributes only: no file is ever opened).
@@ -186,9 +201,10 @@ mod attr {
     pub const TAG_SYMLINK: u32 = 0xA000_000C;
 }
 
-/// Icon slots: 0 is the folder icon, 1 the generic file glyph (the class icon of an empty extension).
-const SLOT_FOLDER: u32 = 0;
-const SLOT_GENERIC: u32 = 1;
+/// Icon slot 0 is the class icon of files without an extension.
+const SLOT_NO_EXT: u32 = 0;
+/// An IconRef at or above this is a piece of the window's art (ART_REF + art_index), not a slot of the icon table.
+const ART_REF: u32 = 0xFFFF_0000;
 /// Per-item icons kept beyond this many are dropped oldest first.
 const MAX_ITEM_ICONS: usize = 512;
 /// A name longer than this many characters gets the full name as its tip.
@@ -210,7 +226,7 @@ struct IconTable {
 
 impl IconTable {
     fn new() -> IconTable {
-        IconTable { slots: vec![None, None], class: HashMap::new(), item: HashMap::new(), free: Vec::new(), stamp: 0 }
+        IconTable { slots: vec![None], class: HashMap::new(), item: HashMap::new(), free: Vec::new(), stamp: 0 }
     }
 
     fn bitmap(&self, slot: u32) -> Option<&IconBitmap> {
@@ -260,8 +276,7 @@ impl IconTable {
         self.stamp += 1;
         let stamp = self.stamp;
         let slot = match key {
-            IconKey::Folder => SLOT_FOLDER,
-            IconKey::Class(ext) if ext.is_empty() => SLOT_GENERIC,
+            IconKey::Class(ext) if ext.is_empty() => SLOT_NO_EXT,
             IconKey::Class(ext) => {
                 let mut lower = ext.into_vec();
                 lower.make_ascii_lowercase();
@@ -307,6 +322,15 @@ pub struct FilesTable {
     lang: UiLang,
     /// Moves every time the per-item icons are dropped.
     item_epoch: u64,
+    /// The window's art, and the known folders whose art the folders of this listing may draw.
+    art: Rc<ArtBook>,
+    known: Rc<KnownFolders>,
+    /// The known folders directly inside the listing's folder: (lower-case name, art).
+    known_here: Vec<(String, Art)>,
+    /// Entries on the clipboard as cut: drawn at half alpha until pasted or the cut is dropped.
+    cut: HashSet<EntryId>,
+    /// The process's cut by folder and name: it outlives a listing (the same folder listed again stays cut).
+    cut_names: Option<Rc<CutNames>>,
 }
 
 impl FilesTable {
@@ -318,7 +342,63 @@ impl FilesTable {
         opts: ViewOpts,
         now: LocalTime,
     ) -> FilesTable {
-        FilesTable { listing, fmt, types, opts, icons: IconTable::new(), now, gen: 0, lang: UiLang::EN, item_epoch: 0 }
+        FilesTable {
+            listing,
+            fmt,
+            types,
+            opts,
+            icons: IconTable::new(),
+            now,
+            gen: 0,
+            lang: UiLang::EN,
+            item_epoch: 0,
+            art: Rc::new(ArtBook::empty()),
+            known: Rc::new(KnownFolders::default()),
+            known_here: Vec::new(),
+            cut: HashSet::new(),
+            cut_names: None,
+        }
+    }
+
+    /// The entries on the clipboard as cut (empty: none); they draw their icon and name at half alpha.
+    pub fn set_cut(&mut self, ids: impl IntoIterator<Item = EntryId>) {
+        self.cut = ids.into_iter().collect();
+        self.bump();
+    }
+
+    /// The process's cut (None: nothing is cut): the rows of this listing's folder it names draw at half alpha.
+    pub fn set_cut_names(&mut self, names: Option<Rc<CutNames>>) {
+        self.cut_names = names;
+        self.bump();
+    }
+
+    /// The window's art (a DPI or high-contrast change brings a new book).
+    pub fn set_art(&mut self, art: Rc<ArtBook>) {
+        self.art = art;
+        self.bump();
+    }
+
+    pub fn art(&self) -> &Rc<ArtBook> {
+        &self.art
+    }
+
+    /// The known folders (read once per process; a fresh read replaces them).
+    pub fn set_known(&mut self, known: Rc<KnownFolders>) {
+        self.known = known;
+        self.known_here = self.known.arts_inside(self.listing.dir());
+        self.bump();
+    }
+
+    pub fn known(&self) -> &Rc<KnownFolders> {
+        &self.known
+    }
+
+    /// The art a row draws now: Some for a folder and for a file shown with our art, None for a file whose Windows
+    /// icon (its own or its class icon) has arrived.
+    pub fn art_of(&self, row: usize) -> Option<Art> {
+        let id = *self.listing.order().get(row)?;
+        let r = self.icon_ref(id, self.listing.is_dir(id), self.listing.name(id)?);
+        r.0.checked_sub(ART_REF).and_then(|i| art_at(i as usize))
     }
 
     pub fn listing(&self) -> &dyn Listing {
@@ -334,6 +414,8 @@ impl FilesTable {
     /// Swaps the listing; the one that was shown is handed back.
     pub fn replace(&mut self, l: Box<dyn Listing>) -> Box<dyn Listing> {
         let old = std::mem::replace(&mut self.listing, l);
+        self.known_here = self.known.arts_inside(self.listing.dir());
+        self.cut.clear();
         // Entry ids belong to one listing: no per-item icon outlives it.
         self.drop_item_icons();
         old
@@ -410,20 +492,27 @@ impl FilesTable {
         out
     }
 
-    fn icon_slot(&self, id: EntryId, is_dir: bool) -> Option<u32> {
-        if let Some(&s) = self.icons.item.get(&id) {
-            return Some(s);
+    /// The row's icon, never none: a folder draws its art at once (a known folder by its path, never by its name) and
+    /// never a Windows icon; a file its own icon once it has arrived, else its family's art, the program art for a
+    /// program, its class icon once that has arrived, else the generic page.
+    fn icon_ref(&self, id: EntryId, is_dir: bool, name: &[u8]) -> IconRef {
+        let art = |a: Art| IconRef(ART_REF + art_index(a) as u32);
+        if is_dir {
+            return art(art_by_child_name(&self.known_here, name).unwrap_or(Art::Folder));
         }
-        let slot = if is_dir {
-            SLOT_FOLDER
-        } else {
-            let ext = self.listing.ext(id).unwrap_or_default();
-            match self.icons.class.get(ext) {
-                Some(&s) if self.icons.filled(s) => s,
-                _ => SLOT_GENERIC,
-            }
-        };
-        self.icons.filled(slot).then_some(slot)
+        if let Some(&s) = self.icons.item.get(&id).filter(|s| self.icons.filled(**s)) {
+            return IconRef(s);
+        }
+        let ext = self.listing.ext(id).unwrap_or_default();
+        let fallback = file_art(ext);
+        if fallback != Art::FileGeneric {
+            return art(fallback);
+        }
+        let class = if ext.is_empty() { Some(&SLOT_NO_EXT) } else { self.icons.class.get(ext) };
+        match class {
+            Some(&s) if self.icons.filled(s) => IconRef(s),
+            _ => art(Art::FileGeneric),
+        }
     }
 
     fn badge_of(e: &Entry) -> Option<Badge> {
@@ -468,15 +557,17 @@ impl FilesTable {
         let len = out.text.len() as u32;
         match dot {
             Some(d) if self.opts.show_extensions => {
-                // The dot is ASCII and the lossy writer keeps every byte length, so the offset is the same.
-                out.push_span(0, d as u32, FgRole::Primary).push_span(d as u32, len, FgRole::Secondary);
+                // The dot is ASCII and the lossy writer keeps every byte length, so the offset is the same. The base
+                // name is Ink 1, the extension Ink 3.
+                out.push_span(0, d as u32, FgRole::Primary).push_span(d as u32, len, FgRole::Tertiary);
             }
             _ => {
                 out.push_span(0, len, FgRole::Primary);
             }
         }
-        out.icon = self.icon_slot(id, is_dir).map(IconRef);
+        out.icon = Some(self.icon_ref(id, is_dir, name));
         out.dim_icon = e.attrs & (attr::HIDDEN | attr::SYSTEM) != 0;
+        out.cut = self.cut.contains(&id) || self.cut_names.as_ref().is_some_and(|c| c.has(self.listing.dir(), name));
         out.badge = Self::badge_of(e);
         if out.text.chars().count() > TIP_NAME_CHARS {
             let mut full = String::with_capacity(name.len());
@@ -598,6 +689,10 @@ impl ListModel for FilesTable {
 }
 
 impl TableModel for FilesTable {
+    fn hover_hint(&self, row: usize) -> Option<Text> {
+        (row < self.listing.order().len()).then(|| t(k::FILES_HINT_OPEN, self.lang))
+    }
+
     fn cell(&self, row: usize, col: ColId, out: &mut CellOut) {
         out.clear();
         let Some(&id) = self.listing.order().get(row) else { return };
@@ -626,7 +721,10 @@ impl TableModel for FilesTable {
         }
     }
 
-    fn icon(&self, icon: IconRef, _px: i32) -> Option<&IconBitmap> {
-        self.icons.bitmap(icon.0)
+    fn icon(&self, icon: IconRef, px: i32) -> Option<&IconBitmap> {
+        match icon.0.checked_sub(ART_REF).and_then(|i| art_at(i as usize)) {
+            Some(a) => Some(self.art.image(a, u32::try_from(px).unwrap_or(0)).unwrap_or_else(|| self.art.small(a))),
+            None => self.icons.bitmap(icon.0),
+        }
     }
 }

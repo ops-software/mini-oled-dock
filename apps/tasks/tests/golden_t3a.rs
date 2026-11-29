@@ -13,7 +13,9 @@ use tasks::app::exec::RecordingExecutor;
 use tasks::app::launch::RecordingLauncher;
 use tasks::model::group::AppKey;
 use tasks::model::view::{Section, ViewMode};
-use tasks::ui::rows::{group_key, proc_key, RowEntry, RowKind, COL_CPU, COL_IO, COL_MEMORY, COL_NAME, COL_PID};
+use tasks::ui::rows::{
+    group_key, proc_key, RowEntry, RowKind, COL_CPU, COL_IO, COL_MEMORY, COL_NAME, COL_PID, COL_STATUS,
+};
 use tasks::ui::scene::{self, Scene, SceneProc};
 use tasks::ui::screen::TasksScreen;
 
@@ -142,14 +144,18 @@ fn sections_and_counts() {
         })
         .collect();
     assert_eq!(order, [Section::Apps, Section::Background, Section::Windows]);
-    assert_eq!(label(&h, section_row(&h, Section::Apps)), "Apps (4)");
-    assert_eq!(label(&h, section_row(&h, Section::Background)), "Background (3)");
-    assert_eq!(label(&h, section_row(&h, Section::Windows)), "Part of Windows (9)");
-    // The count is its own tertiary span.
-    let c = cell(&h, section_row(&h, Section::Apps), COL_NAME);
-    assert_eq!(c.n_spans, 1);
-    assert_eq!(&c.text[c.spans[0].start as usize..c.spans[0].end as usize], " (4)");
-    assert_eq!(c.spans[0].fg, oled_ui::model::FgRole::Tertiary);
+    assert_eq!(label(&h, section_row(&h, Section::Apps)), "Apps");
+    assert_eq!(label(&h, section_row(&h, Section::Background)), "Background");
+    assert_eq!(label(&h, section_row(&h, Section::Windows)), "Part of Windows");
+    // The count is the cell's note, Caption in Ink 3, drawn after the name.
+    let count = |s: Section| {
+        let c = cell(&h, section_row(&h, s), COL_NAME);
+        let (text, fg) = c.note.expect("the count");
+        (text.to_string(), fg)
+    };
+    assert_eq!(count(Section::Apps), ("4".to_string(), oled_ui::model::FgRole::Tertiary));
+    assert_eq!(count(Section::Background).0, "3");
+    assert_eq!(count(Section::Windows).0, "9");
     h.assert_named();
 }
 
@@ -222,7 +228,14 @@ fn members_show_under_an_open_group() {
     let key = rows(&h)[r].key;
     let kids: Vec<&RowEntry> = rows(&h)[r + 1..r + 6].iter().collect();
     assert!(kids.iter().all(|k| k.parent == Some(key) && k.depth == 1), "members sit under their group");
-    assert!(label(&h, r + 1).starts_with("orbit.exe \u{b7} "), "image name and pid: {}", label(&h, r + 1));
+    // The program's name only, never the exe name or the pid; the member that owns the window says so.
+    let names: Vec<String> = (r + 1..r + 6).map(|i| label(&h, i)).collect();
+    assert!(names.iter().all(|n| n.starts_with("Orbit") && !n.contains(".exe") && !n.contains('\u{b7}')), "{names:?}");
+    assert_eq!(names.iter().filter(|n| n.as_str() == "Orbit  main window").count(), 1, "{names:?}");
+    let owner = names.iter().position(|n| n.ends_with("main window")).unwrap();
+    let c = cell(&h, r + 1 + owner, COL_NAME);
+    assert_eq!(&c.text[c.spans[0].start as usize..c.spans[0].end as usize], "  main window");
+    assert_eq!(c.spans[0].fg, oled_ui::model::FgRole::Tertiary);
     assert!(h.screen().parts().grouped.is_expanded(key));
     h.key("Left");
     assert!(!rows(&h)[group_row(&h, 2000)].expanded);
@@ -246,7 +259,7 @@ fn hot_rows_escape() {
     let mut s = load("t3a_part_of_windows_collapsed_hot");
     for (i, pid) in [700, 710, 900].into_iter().enumerate() {
         let p: &mut SceneProc = s.procs.iter_mut().find(|p| p.pid == pid).unwrap();
-        p.cpu = vec![10.0 + i as f32];
+        p.cpu = vec![16.0 + i as f32];
     }
     let h = rig(&s);
     let at_windows = section_row(&h, Section::Windows);
@@ -272,11 +285,13 @@ fn hardware_row_value() {
 fn service_host_name() {
     let h = open("t3a_grouped");
     let r = proc_row(&h, 800);
-    assert_eq!(label(&h, r), "Service host: Windows Audio +1");
+    // The program's name, then the role in tertiary: the first service by display name.
+    assert_eq!(label(&h, r), "Service host  Windows Audio +1");
     let c = cell(&h, r, COL_NAME);
-    assert_eq!(&c.text[c.spans[0].start as usize..c.spans[0].end as usize], " +1");
-    assert_eq!(label(&h, proc_row(&h, 804)), "Service host: DHCP Client");
-    assert_eq!(label(&h, proc_row(&h, 808)), "svchost.exe", "no service known: the image name");
+    assert_eq!(&c.text[c.spans[0].start as usize..c.spans[0].end as usize], "  Windows Audio +1");
+    assert_eq!(c.spans[0].fg, oled_ui::model::FgRole::Tertiary);
+    assert_eq!(label(&h, proc_row(&h, 804)), "Service host  DHCP Client");
+    assert_eq!(label(&h, proc_row(&h, 808)), "Service host", "no service known: no role");
 }
 
 #[test]
@@ -292,7 +307,7 @@ fn section_rows_have_no_heat() {
     }
     // A group row has the heat of its totals.
     let r = group_row(&h, 3000);
-    assert!(cell(&h, r, COL_CPU).heat.is_some(), "ember: 10 % of the processor");
+    assert_eq!(cell(&h, r, COL_CPU).heat, Some(oled_ui::model::HeatStep(2)), "ember: 10 % of the processor");
 }
 
 #[test]
@@ -380,11 +395,14 @@ fn windows_rows_visible_rule() {
 fn hung_group_says_so() {
     let h = open("t3a_hung");
     let r = group_row(&h, 2000);
-    let c = cell(&h, r, COL_NAME);
-    let (text, fg) = c.note.clone().expect("a note");
-    assert_eq!(&*text, "Not responding");
-    assert_eq!(fg, oled_ui::model::FgRole::Attention);
-    assert!(cell(&h, group_row(&h, 3000), COL_NAME).note.is_none());
+    // The Status column: the attention dot and the word; nothing in the name cell.
+    let c = cell(&h, r, COL_STATUS);
+    assert_eq!(c.text, "Not responding");
+    assert_eq!(c.fg, oled_ui::model::FgRole::Attention);
+    assert_eq!(c.lead_dot, Some(oled_ui::model::FgRole::Attention));
+    assert!(cell(&h, r, COL_NAME).note.is_none());
+    let ok = cell(&h, group_row(&h, 3000), COL_STATUS);
+    assert!(ok.text.is_empty() && ok.lead_dot.is_none());
 }
 
 // ---- the view commands
@@ -432,10 +450,10 @@ fn tree_depths_and_orphans() {
         rows(&h)[proc_row(&h, 2110)].parent,
         Some(proc_key(oled_sysmon::ProcKey { pid: 2100, created: 133_500_000_000_000_000 + 2100 * 1000 }))
     );
-    // The image name leads, the friendly name follows in tertiary.
+    // The program's name only: never the exe name.
     let c = cell(&h, proc_row(&h, 7000), COL_NAME);
-    assert_eq!(c.text, "syncer.exe \u{b7} Syncer");
-    assert_eq!(&c.text[c.spans[0].start as usize..c.spans[0].end as usize], " \u{b7} Syncer");
+    assert_eq!(c.text, "Syncer");
+    assert_eq!(c.n_spans, 0);
     h.assert_named();
 }
 
@@ -489,8 +507,8 @@ fn list_shows_pid_column_only_in_list() {
     let c = cell(&h, r, COL_PID);
     assert_eq!(c.text, "2000");
     assert_eq!(c.align, oled_ui::model::Align::End);
-    // The image name leads, the friendly name follows.
-    assert_eq!(label(&h, r), "orbit.exe \u{b7} Orbit");
+    // The program's name; the PID has its own column.
+    assert_eq!(label(&h, r), "Orbit");
     h.key("Ctrl+G");
     assert!(!pid_visible(&h), "Grouped has no PID column");
     h.key("Ctrl+T");

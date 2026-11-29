@@ -61,6 +61,9 @@ pub struct TableState {
     pub mode: SelectionMode,
     /// The column the header keys act on.
     pub header_col: Option<ColId>,
+    /// The section rows, ascending, and how much taller (physical px) a section row is than the others.
+    pub sections: Vec<usize>,
+    pub section_extra: i32,
 }
 
 fn min_w(c: &Column) -> i32 {
@@ -79,13 +82,62 @@ impl TableState {
             widths: Vec::new(),
             mode,
             header_col: None,
+            sections: Vec::new(),
+            section_extra: 0,
         }
     }
 
     // ---- scrolling
 
-    fn max_offset(&self, len: usize) -> i64 {
-        (len as i64 * i64::from(self.row_h) - i64::from(self.viewport_h)).max(0)
+    /// The largest scroll offset.
+    pub fn max_offset(&self, len: usize) -> i64 {
+        (self.total_h(len) - i64::from(self.viewport_h)).max(0)
+    }
+
+    fn has_sections(&self) -> bool {
+        self.section_extra > 0 && !self.sections.is_empty()
+    }
+
+    /// How many sections lie above `row`.
+    fn sections_above(&self, row: usize) -> i64 {
+        if self.has_sections() {
+            self.sections.partition_point(|&s| s < row) as i64
+        } else {
+            0
+        }
+    }
+
+    /// The y of a row's band in the content (the top of its slot: a section's extra space is the first part of it).
+    pub fn top_of(&self, row: usize) -> i64 {
+        row as i64 * i64::from(self.row_h) + self.sections_above(row) * i64::from(self.section_extra)
+    }
+
+    /// A row's height, section extra included.
+    pub fn height_of(&self, row: usize) -> i32 {
+        let sec = self.has_sections() && self.sections.binary_search(&row).is_ok();
+        self.row_h + if sec { self.section_extra } else { 0 }
+    }
+
+    /// The height of all `len` rows.
+    pub fn total_h(&self, len: usize) -> i64 {
+        len as i64 * i64::from(self.row_h) + self.sections_above(len) * i64::from(self.section_extra)
+    }
+
+    /// The row whose slot holds content y `y` (the last row for a y past the end), for `len` > 0.
+    pub fn row_at(&self, y: i64, len: usize) -> usize {
+        if !self.has_sections() {
+            return ((y.max(0) / i64::from(self.row_h)) as usize).min(len.saturating_sub(1));
+        }
+        let (mut lo, mut hi) = (0usize, len.saturating_sub(1));
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if self.top_of(mid) <= y {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
     }
 
     pub fn clamp_offset(&mut self, len: usize) {
@@ -94,6 +146,12 @@ impl TableState {
 
     /// The rows that touch the viewport, in O(1).
     pub fn visible(&self, len: usize) -> Range<usize> {
+        if self.has_sections() && len > 0 {
+            let first = self.row_at(self.offset.max(0), len);
+            let end = self.offset.max(0) + i64::from(self.viewport_h);
+            let last = if self.viewport_h > 0 { self.row_at(end - 1, len) + 1 } else { first };
+            return first..last.min(len);
+        }
         let h = i64::from(self.row_h);
         let first = (self.offset.max(0) / h) as usize;
         let last = ((self.offset.max(0) + i64::from(self.viewport_h) + h - 1) / h) as usize;
@@ -102,7 +160,7 @@ impl TableState {
 
     /// The y of a row in the viewport, physical px (negative above it).
     pub fn row_y(&self, row: usize) -> i64 {
-        row as i64 * i64::from(self.row_h) - self.offset
+        self.top_of(row) - self.offset
     }
 
     /// Whole rows that fit the viewport, at least 1.
@@ -111,9 +169,9 @@ impl TableState {
     }
 
     pub fn scroll_to_row(&mut self, row: usize, how: ScrollTo, len: usize) {
-        let top = row as i64 * i64::from(self.row_h);
+        let top = self.top_of(row);
         let h = i64::from(self.viewport_h);
-        let rh = i64::from(self.row_h);
+        let rh = i64::from(self.height_of(row));
         match how {
             ScrollTo::Nearest => {
                 if top < self.offset {
@@ -130,7 +188,7 @@ impl TableState {
 
     /// After a model change: the focused row, now at `new_row`, stays where it was (`old_y`).
     pub fn keep_anchor(&mut self, old_y: i64, new_row: usize, len: usize) {
-        self.offset = new_row as i64 * i64::from(self.row_h) - old_y;
+        self.offset = self.top_of(new_row) - old_y;
         self.clamp_offset(len);
     }
 
@@ -850,6 +908,33 @@ mod tests {
         let fx = s.on_header_click(ColId(0), MouseButton::Left, &cols);
         assert_eq!((fx.header_menu, fx.sort), (None, Some((ColId(0), SortDir::Asc))));
         assert_eq!(s.header_col, Some(ColId(0)));
+    }
+
+    #[test]
+    fn section_rows_are_taller_and_move_the_rows_after_them() {
+        let mut s = TableState::new(10, SelectionMode::Multi);
+        s.viewport_h = 100;
+        s.sections = vec![1, 4];
+        s.section_extra = 4;
+        let tops: Vec<i64> = (0..6).map(|r| s.top_of(r)).collect();
+        assert_eq!(tops, vec![0, 10, 24, 34, 44, 58]);
+        assert_eq!((s.height_of(0), s.height_of(1), s.height_of(4)), (10, 14, 14));
+        assert_eq!(s.total_h(6), 68);
+        let at: Vec<usize> = [0, 9, 10, 23, 24, 43, 44, 57, 58, 1000].iter().map(|y| s.row_at(*y, 6)).collect();
+        assert_eq!(at, vec![0, 0, 1, 1, 2, 3, 4, 4, 5, 5]);
+        assert_eq!(s.visible(6), 0..6);
+        s.offset = 30;
+        s.viewport_h = 20;
+        assert_eq!(s.visible(6), 2..5, "rows 2 (24..34), 3 (34..44) and 4 (44..58) touch 30..50");
+        assert_eq!(s.row_y(3), 4);
+        assert_eq!(s.max_offset(6), 48);
+        s.scroll_to_row(5, ScrollTo::Nearest, 6);
+        assert_eq!(s.offset, 48, "the last row ends at the viewport's bottom");
+        s.scroll_to_row(1, ScrollTo::Top, 6);
+        assert_eq!(s.offset, 10);
+        // No sections: the same arithmetic as before.
+        s.sections.clear();
+        assert_eq!((s.top_of(5), s.total_h(6), s.row_at(25, 6)), (50, 60, 2));
     }
 
     #[test]

@@ -501,7 +501,8 @@ pub fn on_paint_anim(g: &OrderGlue, cx: &mut PaintCx, model: &TasksTable, densit
     let slide = cx.anim(anim_id(SLIDE_CHANNEL)).unwrap_or(0.0).clamp(0.0, 1.0);
     let born = cx.anim(anim_id(BORN_CHANNEL)).unwrap_or(1.0).clamp(0.0, 1.0);
     let fade = cx.anim(anim_id(FADE_CHANNEL)).unwrap_or(1.0).clamp(0.0, 1.0);
-    let row_h = row_height(density, cx.tokens().size.row_table);
+    // The rows of the kit's list are 32 px at the standard density.
+    let row_h = row_height(density, 32);
     let alpha = |t: f32| (t * 255.0).round() as u8;
     for (key, rows) in &g.moves {
         if let Some(i) = model.row_of(*key) {

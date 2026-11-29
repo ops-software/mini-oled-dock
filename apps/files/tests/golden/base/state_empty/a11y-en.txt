@@ -5,10 +5,8 @@ TabList
 Button "Back · Alt+←" [disabled]
 Button "Forward · Alt+→" [disabled]
 Button "Up to documents · Alt+↑" [focusable]
-Button "New" [focusable]
-Button "Sort" [focusable]
-Button "View" [focusable]
-Button "More" [focusable]
+Button "Search in none" [focusable]
+SearchInput "Search this folder" [focusable] ""
 Toolbar "Path"
   Link "C:" [focusable]
   Button "Subfolders"
@@ -19,6 +17,14 @@ Toolbar "Path"
   Link "none" [focusable]
   Button "Subfolders"
   Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [disabled]
+  Button "Copy" [disabled]
+  Button "Paste" [disabled]
+  Button "Rename" [disabled]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable]
 ColumnHeader "Name" [focusable]
 ColumnHeader "Date modified" [focusable]
 ColumnHeader "Type" [focusable]
@@ -26,4 +32,6 @@ ColumnHeader "Size" [focusable]
 Table "Name" [focusable] 0 of 0
 Label "This folder is empty"
 Label "Ctrl+Shift+N new folder"
+Label "384 GB free of 1.81 TB"
+Label "System (C:)"
 Label "0 items"

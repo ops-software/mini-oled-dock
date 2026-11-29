@@ -44,6 +44,8 @@ pub mod pick {
     pub const SORT_DESC: u32 = 0x2121;
     pub const VIEW_EXTENSIONS: u32 = 0x2130;
     pub const VIEW_COMPACT: u32 = 0x2131;
+    /// The More menu's accent colour item: the dock's Appearance page.
+    pub const ACCENT: u32 = 0x2140;
 }
 
 /// Windows are opened at most this many at a time by one "Open in new window" pick.
@@ -238,6 +240,7 @@ pub fn open_context(s: &mut FilesScreen, cx: &mut EventCx, row: Option<RowKey>, 
     if folder(s).is_none() {
         return Reply::None;
     }
+    crate::clip_files::look(s, cx);
     if row.is_none() {
         // The empty space: the folder's own menu, whatever the selection was (the system menu of it too).
         s.tabs.active_mut().table.set_selection(cx, Selection::None);
@@ -359,7 +362,7 @@ fn host_down(s: &mut FilesScreen, cx: &mut EventCx) {
     status::notice(s, cx, Notice { action: Some(retry), ..Notice::new(t(k::FILES_MENU_HOST_DOWN, lang)) });
 }
 
-fn not_in_beta(s: &mut FilesScreen, cx: &mut EventCx) {
+pub(crate) fn not_in_beta(s: &mut FilesScreen, cx: &mut EventCx) {
     let lang = cx.lang();
     let open = (t(k::FILES_ACTION_OPEN_EXPLORER_ARROW, lang), NoticeAct::OpenInExplorer);
     status::notice(s, cx, Notice { action: Some(open), ..Notice::new(t(k::FILES_MENU_NOT_IN_BETA, lang)) });
@@ -395,14 +398,31 @@ pub enum Mapped {
     Delete(Vec<WidePath>),
     /// rename::begin_path: the first item, when it is in the folder shown.
     Rename(WidePath),
+    /// Cut (true) or Copy of the items: clip_files::put_checked.
+    Clip(bool, Vec<WidePath>),
+    /// Paste into the folder: clip_files::paste.
+    Paste(WidePath),
     /// The not_in_beta notice with [Open in File Explorer].
     NotInBeta,
     Nothing,
 }
 
-/// U4's mapping of the verbs the shell host does not run itself; `dir` is the folder the tab shows.
+/// U4's mapping of the verbs the shell host does not run itself; `dir` is the folder the tab shows. The clipboard
+/// verbs follow PASTE_LIVE.
 pub fn map_verb(verb: CanonVerb, paths: Vec<WidePath>, dir: &WidePath) -> Mapped {
+    map_verb_with(verb, paths, dir, crate::gate::PASTE_LIVE)
+}
+
+/// map_verb with the clipboard commands' switch given: on, Cut and Copy take the menu's items and Paste goes into the
+/// menu's folder (the folder shown, for the menu of its background); Paste as a shortcut is not ours.
+pub fn map_verb_with(verb: CanonVerb, paths: Vec<WidePath>, dir: &WidePath, paste_live: bool) -> Mapped {
     match verb {
+        CanonVerb::Cut | CanonVerb::Copy if paste_live => Mapped::Clip(verb == CanonVerb::Cut, paths),
+        CanonVerb::Paste if paste_live => match paths.as_slice() {
+            [] => Mapped::Paste(dir.clone()),
+            [one] => Mapped::Paste(one.clone()),
+            _ => Mapped::Nothing,
+        },
         CanonVerb::Delete => Mapped::Delete(paths),
         CanonVerb::Rename => match paths.into_iter().next() {
             Some(first) if first.parent().as_ref() == Some(dir) => Mapped::Rename(first),
@@ -414,7 +434,13 @@ pub fn map_verb(verb: CanonVerb, paths: Vec<WidePath>, dir: &WidePath) -> Mapped
 
 fn intercepted(s: &mut FilesScreen, cx: &mut EventCx, verb: CanonVerb, paths: Vec<WidePath>) {
     let dir = s.tabs.active().table.model().listing().dir().clone();
-    match map_verb(verb, paths, &dir) {
+    match map_verb_with(verb, paths, &dir, s.shared.paste_live.get()) {
+        Mapped::Clip(cut, items) => {
+            crate::clip_files::put_checked(s, cx, items, cut);
+        }
+        Mapped::Paste(into) => {
+            crate::clip_files::paste(s, cx, Some(into));
+        }
         Mapped::Delete(items) => {
             ops_ui::delete_flow(s, cx, items);
         }

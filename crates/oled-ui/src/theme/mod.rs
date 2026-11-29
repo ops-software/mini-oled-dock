@@ -1,9 +1,11 @@
 //! Tokens and the theme (F-K1, P2-kit 2.2, 2.7): colour as Ink, type roles, the token tables an app paints with, and
 //! the one ThemeSpec of the suite (P2-plumbing's Look plus overrides and the accessibility overrides).
 
+mod accent;
 mod resolve;
 mod sys;
 
+pub use accent::{accent_check, AccentRefusal, ACCENT_PRESETS};
 pub use oled_config::theme::{
     A11y, Corners, FontSpec, IndicatorStyle, Knobs, Look, Motion, MotionSpec, PlateStyle, Preset, Rgb, RimStyle, Seed,
     Sizes, ThemeFile,
@@ -51,6 +53,10 @@ pub enum TypeRole {
     Section,
     Title,
     Display,
+    /// Tabular figures of a strip: 20/24 600 on the display face.
+    Figure,
+    /// A subtitle: 15/20 600 on the text face.
+    Subtitle,
 }
 
 /// A role's size and line height (logical px), weight and face.
@@ -64,7 +70,7 @@ pub struct TypeSpec {
 
 impl TypeRole {
     /// Small 11/14/400, Caption 12/16/400, Body 13/18/400, BodyStrong 13/18/600, Section 12/16/600, Title 20/28/600 and
-    /// Display 32/40/300 on the display face.
+    /// Display 32/40/300 on the display face, Figure 20/24/600 on the display face and Subtitle 15/20/600.
     pub const fn spec(self) -> TypeSpec {
         let (size, line, weight, display_face) = match self {
             TypeRole::Small => (11, 14, 400, false),
@@ -74,6 +80,8 @@ impl TypeRole {
             TypeRole::Section => (12, 16, 600, false),
             TypeRole::Title => (20, 28, 600, true),
             TypeRole::Display => (32, 40, 300, true),
+            TypeRole::Figure => (20, 24, 600, true),
+            TypeRole::Subtitle => (15, 20, 600, false),
         };
         TypeSpec { size, line, weight, display_face }
     }
@@ -126,12 +134,45 @@ pub struct ColorTokens {
     pub seg_hot: Ink,
     pub disabled_veil: Ink,
     pub nav_bar: Ink,
+    // The click language of the kit windows (spec 3.2): white alphas over the background.
+    pub fill_nav_selected: Ink,
+    pub fill_open: Ink,
+    pub rim_open: Ink,
+    pub fill_tab_active: Ink,
+    pub rim_tab_active: Ink,
+    pub rim_field_hot: Ink,
+    pub fill_dialog: Ink,
+    pub rim_dialog: Ink,
+    pub fill_dialog_hot: Ink,
+    pub rim_dialog_hot: Ink,
+    pub fill_dialog_press: Ink,
+    pub fill_inline: Ink,
+    pub rim_inline: Ink,
+    pub fill_inline_hot: Ink,
+    pub rim_inline_hot: Ink,
+    pub fill_inline_press: Ink,
+    pub fill_band: Ink,
+    pub rim_band: Ink,
+    pub rim_tooltip: Ink,
+    pub danger_hover_fill: Ink,
+    pub danger_hover_rim: Ink,
+    pub danger_press_fill: Ink,
+    pub fill_field_focus: Ink,
+    /// The accent the kit draws with: the seed accent when it passes the gates against the background, else white.
+    pub accent_ui: Ink,
+    // Resource hues (graphics only, never text).
+    pub res_cpu: Ink,
+    pub res_mem: Ink,
+    pub res_disk: Ink,
+    pub res_net: Ink,
 }
 
 /// The size tokens, logical px (table 2.7).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SizeTokens {
     pub control_h: i32,
+    /// The control height of Tasks and Folio (32); widgets opt in.
+    pub click_h: i32,
     pub row_compact: i32,
     pub row_detail: i32,
     pub row_comfort: i32,
@@ -316,6 +357,8 @@ mod tests {
         assert_eq!(TypeRole::Small.spec(), TypeSpec { size: 11, line: 14, weight: 400, display_face: false });
         assert_eq!(TypeRole::BodyStrong.spec(), TypeSpec { size: 13, line: 18, weight: 600, display_face: false });
         assert_eq!(TypeRole::Display.spec(), TypeSpec { size: 32, line: 40, weight: 300, display_face: true });
+        assert_eq!(TypeRole::Figure.spec(), TypeSpec { size: 20, line: 24, weight: 600, display_face: true });
+        assert_eq!(TypeRole::Subtitle.spec(), TypeSpec { size: 15, line: 20, weight: 600, display_face: false });
         assert_eq!(TypeRole::default(), TypeRole::Body);
     }
 

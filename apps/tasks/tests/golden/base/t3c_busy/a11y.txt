@@ -1,12 +1,27 @@
-Toolbar
-  Tab "Processes" [focusable, selected]
-  Button "More options (F10)" [focusable]
+Button "Collapse to icons  Ctrl+B" [focusable]
+Tree
+  TreeItem "Processes" [focusable, selected] level 1
+  TreeItem "Performance" [focusable] level 1
+  TreeItem "Details" [focusable] level 1
+  TreeItem "Settings" [focusable] level 1
 SearchInput "Search processes" [focusable] ""
-ColumnHeader "Name, 17 processes" [focusable]
-ColumnHeader "CPU, total 18.0 %" [focusable]
-ColumnHeader "Memory, total 52 %" [focusable]
-ColumnHeader "I/O, total 39.1 KB/s" [focusable]
-Image "Order held while you aim"
+Button "View: Grouped" [focusable, expandable]
+Button "Run new task" [focusable]
+Label "Processes"
+Link "Show the row" [focusable]
+Button "CPU, 18 %" [focusable]
+Button "Memory, 52 %, 16.6 of 32.0 GB" [focusable]
+Button "Disk, —" [focusable]
+Button "Network, —" [focusable]
+Toolbar "Commands for the selection"
+  Button "Close Notes" [disabled]
+  Button "End task" [focusable]
+  Button "More" [focusable, expandable]
+ColumnHeader "Name" [focusable]
+ColumnHeader "Status" [focusable]
+ColumnHeader "CPU" [focusable]
+ColumnHeader "Memory" [focusable]
+ColumnHeader "I/O" [focusable]
 Table "Name" 7 of 16
   Row "Apps, 4 items, expanded" [focusable, expandable, expanded] 1 of 16
   Row "Ember (2), CPU 10.0 %, memory 2.65 GB, I/O 0" [focusable, expandable] 2 of 16
@@ -18,9 +33,11 @@ Table "Name" 7 of 16
   Row "Syncer (2), CPU 0.2 %, memory 83.0 MB, I/O 0" [focusable, expandable] 8 of 16
   Row "Part of Windows, 5 items, expanded" [focusable, expandable, expanded] 9 of 16
   Row "Hardware and drivers, CPU 1.4 %" [focusable] 10 of 16
-  Row "csrss.exe, CPU 0.2 %, memory 6.00 MB, I/O 0" [focusable] 11 of 16
-  Row "dwm.exe, CPU 1.2 %, memory 160 MB, I/O 0" [focusable] 12 of 16
-  Row "services.exe, CPU 0.1 %, memory 9.00 MB, I/O 0" [focusable] 13 of 16
-  Row "Service host: Windows Audio, CPU 0.6 %, memory 48.0 MB, I/O 0" [focusable] 14 of 16
+  Row "csrss, CPU 0.2 %, memory 6.00 MB, I/O 0" [focusable] 11 of 16
+  Row "dwm, CPU 1.2 %, memory 160 MB, I/O 0" [focusable] 12 of 16
+  Row "Service host  Windows Audio, CPU 0.6 %, memory 48.0 MB, I/O 0" [focusable] 13 of 16
+  Row "services, CPU 0.1 %, memory 9.00 MB, I/O 0" [focusable] 14 of 16
   Row "System, CPU 0.4 %, memory 205 KB, I/O 0" [focusable] 15 of 16
   Row "System Idle Process, CPU 40.0 %, memory 10.2 KB, I/O 0" [focusable] 16 of 16
+Button "Pause" [focusable]
+Status "16 processes · 136 threads · Refreshing every 1 s"

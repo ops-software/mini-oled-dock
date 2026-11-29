@@ -13,6 +13,8 @@ use files_engine::drives::{self, Budget, DriveApi, DriveInfo, DriveKind};
 use files_engine::fakes::Fakes;
 use files_engine::format::Fmt;
 use files_engine::home;
+use files_engine::icons::ArtBook;
+use files_engine::knownfolders::{KnownFolders, KnownName};
 use files_engine::listing::WidePath;
 use files_engine::msg::{Fwd, JobDone, Msg};
 use files_engine::options::FilesOptions;
@@ -20,10 +22,10 @@ use files_engine::services::ReqOwner;
 use files_engine::shell_client::ShellReply;
 use files_engine::sidebar::{self, Inputs, RowKind};
 use files_engine::window::{FilesScreen, Shared};
-use files_engine::{open, pins};
+use files_engine::{open, pins, status};
 use oled_trust::frame::files::{Location, ReqId, ShellEvt, ShellReq};
 use oled_ui::harness::Harness;
-use oled_ui::model::FgRole;
+use oled_ui::widgets::sidebar::{NavAction, NavEntry};
 use oled_ui::{PointL, SizeL, Tokens, UiLang, WidgetId};
 
 fn wp(s: &str) -> WidePath {
@@ -52,21 +54,43 @@ fn pc_drives() -> Vec<DriveInfo> {
 
 /// build() over made-up state.
 fn built(pins: &[&str], drives: &[DriveInfo], net: &[&str]) -> sidebar::Built {
-    let fmt = Fmt::fixed_en();
     let (pins, net): (Vec<WidePath>, Vec<WidePath>) =
         (pins.iter().map(|p| wp(p)).collect(), net.iter().map(|p| wp(p)).collect());
-    let (missing, expanded, children) = (HashSet::new(), HashSet::new(), HashMap::new());
+    build_over(&pins, drives, &net, &KnownFolders::default(), &HashSet::new())
+}
+
+/// build() with known folders and the pins known not to exist.
+fn build_with(
+    pins: &[WidePath],
+    drives: &[DriveInfo],
+    known: &KnownFolders,
+    missing: &HashSet<String>,
+) -> sidebar::Built {
+    build_over(pins, drives, &[], known, missing)
+}
+
+fn build_over(
+    pins: &[WidePath],
+    drives: &[DriveInfo],
+    net: &[WidePath],
+    known: &KnownFolders,
+    missing: &HashSet<String>,
+) -> sidebar::Built {
+    let fmt = Fmt::fixed_en();
+    let (expanded, children) = (HashSet::new(), HashMap::new());
     sidebar::build(&Inputs {
         lang: UiLang::EN,
         fmt: &fmt,
         like_explorer: false,
-        pins: &pins,
-        missing: &missing,
+        pins,
+        missing,
         drives,
-        network: &net,
+        network: net,
         expanded: &expanded,
         children: &children,
         busy: None,
+        art: &ArtBook::empty(),
+        known,
     })
 }
 
@@ -108,11 +132,13 @@ fn row_at(h: &Harness<FilesScreen>, pred: impl Fn(&sidebar::Row) -> bool) -> usi
     sidebar::of(h.screen()).rows().iter().position(pred).expect("the row is there")
 }
 
-/// The centre of a row's expander (dx 6) or label (dx 60), at 96 dpi where logical px are physical px.
+/// A point in a row: dx from its plate's left edge (6 is the expander, 60 the label), at 96 dpi where logical px are
+/// physical px; the vertical middle of the first line.
 fn row_pt(h: &Harness<FilesScreen>, idx: usize, dx: i32, depth: i32) -> PointL {
     let sb = sidebar::of(h.screen());
-    let (pane, first) = (sb.pane(), sb.first_row());
-    PointL { x: pane.l + 8 + dx + 16 * depth, y: pane.t + 28 * (idx - first) as i32 + 14 }
+    let rect = sb.entry_rect(sb.rows()[idx].key).expect("the row is shown");
+    let dy = if matches!(sb.rows()[idx].kind, RowKind::Drive(_)) && rect.h() > 40 { 18 } else { rect.h() / 2 };
+    PointL { x: rect.l + dx + 16 * depth, y: rect.t + dy }
 }
 
 fn location(h: &Harness<FilesScreen>) -> Location {
@@ -129,7 +155,8 @@ fn sections_and_rows() {
     assert_eq!(
         labels(&b),
         [
-            "Pinned",
+            "Home",
+            "Quick access",
             "work",
             "media",
             "This PC",
@@ -138,55 +165,229 @@ fn sections_and_rows() {
             "Network",
             "Z:",
             r"\\made-up-server\share",
-            "Network \u{2197}",
-            "Recycle Bin \u{2197}"
+            "Network",
+            "Recycle Bin"
         ]
     );
     let kinds: Vec<RowKind> = b.rows.iter().map(|r| r.kind).collect();
-    assert_eq!(kinds[0], RowKind::Section);
-    assert_eq!(kinds[1], RowKind::Pin);
-    assert_eq!(kinds[4], RowKind::Drive(b'C'));
-    assert_eq!(kinds[8], RowKind::Net);
-    assert_eq!(kinds[9], RowKind::NetHand);
-    assert_eq!(kinds[10], RowKind::Recycle);
+    assert_eq!(kinds[0], RowKind::Home);
+    assert_eq!(kinds[1], RowKind::Section);
+    assert_eq!(kinds[2], RowKind::Pin);
+    assert_eq!(kinds[5], RowKind::Drive(b'C'));
+    assert_eq!(kinds[9], RowKind::Net);
+    assert_eq!(kinds[10], RowKind::NetHand);
+    assert_eq!(kinds[11], RowKind::Recycle);
     let keys: HashSet<u64> = b.rows.iter().map(|r| r.key).collect();
     assert_eq!(keys.len(), b.rows.len(), "every row has its own key");
-    assert!(b.items[0].section && !b.items[1].section);
-    let sys = &b.items[4];
-    assert_eq!(sys.trailing.as_ref().map(|t| t.0.to_string()), Some(Fmt::fixed_en().size(412 * GB, false)));
+    assert!(b.items[1].section && !b.items[2].section);
+    let heights: Vec<i32> = b.rows.iter().map(|r| r.h).collect();
+    assert_eq!(heights, [32, 30, 32, 32, 30, 46, 46, 30, 32, 32, 32, 32], "sections 30, drives 46, entries 32");
+    let sys = entry_of(&b, "System (C:)").drive.as_ref().expect("a drive entry");
+    assert_eq!(sys.free.to_string(), "384 GB free");
+    assert!((sys.used - 0.588).abs() < 0.001);
+    for hand in ["Network", "Recycle Bin"] {
+        let it = b.items.iter().rev().find(|i| i.label == hand).expect("the hand-off");
+        let action = b.entries.iter().find(|(k, _)| *k == it.key).and_then(|(_, e)| e.action.as_ref());
+        assert!(matches!(action, Some((NavAction::External, _))), "{hand} ends in the external arrow");
+    }
+    let pin = b.items.iter().find(|i| i.label == "work").expect("the pin");
+    let action = b.entries.iter().find(|(k, _)| *k == pin.key).and_then(|(_, e)| e.action.as_ref());
+    assert!(matches!(action, Some((NavAction::Pin, tip)) if *tip == "Remove from Quick access"));
 }
 
 #[test]
-fn pinned_section_is_hidden_without_pins() {
+fn quick_access_is_hidden_without_pins_or_known_folders() {
     let b = built(&[], &pc_drives(), &[]);
-    assert_eq!(labels(&b)[0], "This PC");
+    assert_eq!(&labels(&b)[..2], ["Home", "This PC"]);
+}
+
+fn kf(list: &[(KnownName, &str)]) -> KnownFolders {
+    KnownFolders::new(list.iter().map(|(n, p)| (*n, wp(p))).collect(), Some(b'C'))
 }
 
 #[test]
-fn low_space_is_attention() {
-    let b = built(&[], &pc_drives(), &[]);
-    let role = |i: usize| b.items[i].trailing.as_ref().map(|t| t.1);
-    assert!(matches!(role(1), Some(FgRole::Tertiary)), "412 of 1000 GB free");
-    assert!(matches!(role(2), Some(FgRole::Attention)), "50 of 1000 GB free: under 10 %");
-    let low = [drive(b'E', Some("Tiny"), DriveKind::Fixed, Some(5 * GB), Some(100 * GB), true)];
-    let b = built(&[], &low, &[]);
-    assert!(matches!(b.items[1].trailing.as_ref().map(|t| t.1), Some(FgRole::Attention)), "5 % free");
-    let edge = [drive(b'E', None, DriveKind::Fixed, Some(10 * GB), Some(100 * GB), true)];
-    assert!(
-        matches!(built(&[], &edge, &[]).items[1].trailing.as_ref().map(|t| t.1), Some(FgRole::Tertiary)),
-        "10 % is not under"
+fn known_folders_are_fixed_found_by_path_and_only_when_they_exist() {
+    // The folders' own names mean nothing: the entries are found by path and named by the table.
+    let known = kf(&[
+        (KnownName::Videos, r"D:\made-up\clips"),
+        (KnownName::Profile, r"C:\made-up\user"),
+        (KnownName::Desktop, r"C:\made-up\user\Bureau"),
+        (KnownName::Documents, r"C:\made-up\user\Documents"),
+    ]);
+    let (pins, none): (Vec<WidePath>, HashSet<String>) = (vec![wp(r"C:\made-up\Desktop")], HashSet::new());
+    let b = build_with(&pins, &pc_drives(), &known, &none);
+    assert_eq!(
+        &labels(&b)[..6],
+        ["Home", "Quick access", "Desktop", "Documents", "Videos", "Desktop"],
+        "fixed order, then the pin of another folder that is only called Desktop"
     );
+    let kinds: Vec<RowKind> = b.rows.iter().map(|r| r.kind).collect();
+    assert_eq!(&kinds[2..6], [RowKind::Known, RowKind::Known, RowKind::Known, RowKind::Pin]);
+    assert_eq!(b.rows[2].path, Some(wp(r"C:\made-up\user\Bureau")));
+    // One whose check found it missing is left out, whatever its name.
+    let missing: HashSet<String> = [pins::same_key(r"C:\made-up\user\Documents")].into_iter().collect();
+    let b = build_with(&[], &pc_drives(), &known, &missing);
+    assert_eq!(&labels(&b)[..5], ["Home", "Quick access", "Desktop", "Videos", "This PC"]);
+    // A pin that is one of the folders is not listed twice; the profile is not one of the six.
+    let twice = [wp(r"c:\MADE-UP\user\documents"), wp(r"C:\made-up\user")];
+    let b = build_with(&twice, &pc_drives(), &known, &HashSet::new());
+    assert_eq!(&labels(&b)[..6], ["Home", "Quick access", "Desktop", "Documents", "Videos", "user"]);
 }
 
 #[test]
-fn network_drive_has_no_size() {
+fn capacity_thresholds() {
+    let d = |free: u64| drive(b'E', None, DriveKind::Fixed, Some(free), Some(1000), true);
+    let used = |free: u64| sidebar::used_fraction(&d(free)).expect("a size");
+    assert!((used(412) - 0.588).abs() < 0.001);
+    assert!(!status::attention(used(100)), "exactly 90 % used is not over");
+    assert!(status::attention(used(99)), "90.1 % used is");
+    assert!(sidebar::low_space(&d(99)) && !sidebar::low_space(&d(100)));
+    assert_eq!(sidebar::used_fraction(&drive(b'E', None, DriveKind::Fixed, None, None, true)), None);
+    assert_eq!(sidebar::used_fraction(&drive(b'E', None, DriveKind::Fixed, Some(0), Some(0), true)), None);
+    // The sidebar's entry carries the same share, and the status line the same words and verdict.
+    let b = built(&[], &[drive(b'E', Some("Tiny"), DriveKind::Fixed, Some(5 * GB), Some(100 * GB), true)], &[]);
+    let line = entry_of(&b, "Tiny (E:)").drive.as_ref().expect("a drive entry");
+    assert!((line.used - 0.95).abs() < 0.001);
+}
+
+#[test]
+fn network_and_not_ready_drives() {
     let net = [drive(b'Z', Some("Share"), DriveKind::Network, Some(5 * GB), Some(100 * GB), true)];
     let b = built(&[], &net, &[]);
     let z = b.items.iter().find(|i| i.label == "Share (Z:)").expect("the mapped drive");
-    assert!(z.trailing.is_none(), "no size for a network drive");
+    assert!(z.trailing.is_none() && maybe_entry(&b, "Share (Z:)").is_none(), "no capacity line for a network drive");
     let off = [drive(b'E', Some("Empty"), DriveKind::Optical, None, None, false)];
     let b = built(&[], &off, &[]);
-    assert!(b.items[1].disabled && b.items[1].trailing.is_none(), "not ready: disabled, no size");
+    let i = b.items.iter().position(|i| i.label == "Empty (E:)").expect("the drive");
+    assert!(b.items[i].disabled, "not ready: disabled");
+    let e = entry_of(&b, "Empty (E:)");
+    assert_eq!(e.not_ready.as_ref().map(|t| t.to_string()), Some("Not ready".to_string()));
+    assert_eq!(b.rows[i].h, 46, "it keeps its drive entry's height");
+}
+
+#[test]
+fn status_texts_in_both_languages() {
+    let c = drive(b'C', Some("System"), DriveKind::Fixed, Some(412 * GB), Some(1990 * GB), true);
+    for (fmt, lang, name, free_of) in [
+        (Fmt::fixed_en(), UiLang::EN, "System (C:)", "free of"),
+        (Fmt::fixed_it(), UiLang::IT, "System (C:)", "liberi di"),
+    ] {
+        let shown = status::drive_shown(&c, None, &fmt, lang).expect("a size");
+        assert_eq!(shown.name, name);
+        let want = format!("{} {free_of} {}", fmt.size(412 * GB, false), fmt.size(1990 * GB, false));
+        assert_eq!(shown.free_text, want);
+        assert!(!shown.attention);
+    }
+    // The volume's own answer wins over the cache's, and near-full asks for attention.
+    let shown = status::drive_shown(&c, Some(50 * GB), &Fmt::fixed_en(), UiLang::EN).expect("a size");
+    assert!(shown.attention && (shown.used - 0.975).abs() < 0.001);
+    assert!(status::drive_shown(
+        &drive(b'C', None, DriveKind::Fixed, Some(1), None, true),
+        None,
+        &Fmt::fixed_en(),
+        UiLang::EN
+    )
+    .is_none());
+}
+
+#[test]
+fn selection_text_has_one_comma_and_its_own_separator() {
+    for (fmt, lang, want) in
+        [(Fmt::fixed_en(), UiLang::EN, "1 selected, "), (Fmt::fixed_it(), UiLang::IT, "1 selezionato, ")]
+    {
+        let f = Fakes::new();
+        f.options.set(FilesOptions::default());
+        let shared = f.shared(lang);
+        *shared.fmt.borrow_mut() = Rc::new(fmt);
+        f.enumr.queue(&wp(r"C:\made-up\work"), files_engine::preview::fixtures::documents());
+        let tab = shared.new_tab();
+        let s = FilesScreen::new(shared, 1, Location::Fs(wp(r"C:\made-up\work")), None, tab);
+        let mut h = Harness::new(s, WIDE, 96, Tokens::oled()).lang(if lang == UiLang::IT {
+            oled_ui::Lang::It
+        } else {
+            oled_ui::Lang::En
+        });
+        h.render();
+        f.pump(&mut h, 1);
+        h.render();
+        h.key("Home").key("Down").key("Down").key("Down").key("Down");
+        h.render();
+        let dump = h.a11y_dump();
+        assert!(dump.contains(want), "{want:?} is in the line: {dump}");
+    }
+}
+
+#[test]
+fn status_line_parts_never_collide() {
+    use files_engine::ops_ui::{self, OpRow, OpState};
+    use oled_trust::frame::files::{OpId, OpKind};
+    use oled_ui::RectP;
+    let sizes = |w: i32| SizeL { w, h: 400 };
+    let mut seen_full = false;
+    let mut seen_drop = false;
+    for op in [false, true] {
+        for w in (200..=900).step_by(20) {
+            let f = Fakes::new();
+            f.options.set(FilesOptions::default());
+            let shared = f.shared(UiLang::EN);
+            *shared.fmt.borrow_mut() = Rc::new(Fmt::fixed_en());
+            for d in pc_drives() {
+                shared.drives.borrow_mut().set(d);
+            }
+            f.enumr.queue(&wp(r"C:\made-up\work"), files_engine::preview::fixtures::documents());
+            let tab = shared.new_tab();
+            let s = FilesScreen::new(Rc::clone(&shared), 1, Location::Fs(wp(r"C:\made-up\work")), None, tab);
+            let mut h = Harness::new(s, sizes(w), 96, Tokens::oled());
+            h.render();
+            f.pump(&mut h, 1);
+            h.render();
+            h.key("Home").key("Down").key("Down").key("Down").key("Down");
+            if op {
+                let mut r = OpRow::new(OpId(1), OpKind::DeletePermanent, 1);
+                r.count = 2;
+                r.state = OpState::Running;
+                shared.ops.borrow_mut().insert(r);
+                h.send(Box::new(Msg::Fwd(Fwd::Ops)));
+            }
+            h.render();
+            let fs = h.screen();
+            let p = fs.status().placed();
+            let chip = ops_ui::flyout_of(fs).chip().map(|(r, _)| r);
+            assert_eq!(chip.is_some(), op, "{w}");
+            let shown: Vec<(&str, RectP)> =
+                [("items", p.items), ("selection", p.selection), ("drive", p.drive), ("free", p.free)]
+                    .into_iter()
+                    .filter(|(_, r)| !r.is_empty())
+                    .collect();
+            let (x0, x1) = (16, w - 16);
+            for (n, r) in &shown {
+                assert!(r.l >= x0 && r.r <= x1 && r.l <= r.r, "{n} inside the line at {w}: {r:?}");
+                if let Some(c) = chip {
+                    assert!(r.r <= c.l || r.l >= c.r, "{n} clear of the chip at {w} (op {op}): {r:?} vs {c:?}");
+                }
+            }
+            for pair in shown.windows(2) {
+                assert!(pair[0].1.r <= pair[1].1.l, "{} before {} at {w} (op {op}): {pair:?}", pair[0].0, pair[1].0);
+            }
+            if !op && w == 900 {
+                assert_eq!(shown.len(), 4, "all four parts fit: {shown:?}");
+                seen_full = true;
+            }
+            if p.drive.is_empty() && !p.free.is_empty() {
+                seen_drop = true;
+            }
+        }
+    }
+    assert!(seen_full && seen_drop, "the drive block goes before the free text");
+}
+
+fn entry_of<'a>(b: &'a sidebar::Built, label: &str) -> &'a NavEntry {
+    maybe_entry(b, label).expect("it has extras")
+}
+
+fn maybe_entry<'a>(b: &'a sidebar::Built, label: &str) -> Option<&'a NavEntry> {
+    let key = b.items.iter().find(|i| i.label == label).map(|i| i.key).expect("the entry");
+    b.entries.iter().find(|(k, _)| *k == key).map(|(_, e)| e)
 }
 
 struct Api {
@@ -254,8 +455,8 @@ fn fold_below_760() {
     let f = Fakes::new();
     let h = window_with(&f, FilesOptions::default(), WIDE, Location::Fs(wp(r"C:\made-up\work")));
     assert!(sidebar::of(h.screen()).is_shown());
-    assert_eq!(h.screen().rects().side.w(), 201, "the default width and the line");
-    assert!(h.screen().rects().body.l > 200, "the body sits beside it");
+    assert_eq!(h.screen().rects().side.w(), 225, "the default width and the line");
+    assert!(h.screen().rects().body.l > 224, "the body sits beside it");
 }
 
 #[test]
@@ -276,14 +477,14 @@ fn ctrl_b_toggles() {
 fn width_is_saved_after_the_drag() {
     let f = Fakes::new();
     let mut h = window_with(&f, FilesOptions::default(), WIDE, Location::Fs(wp(r"C:\made-up\work")));
-    h.drag(PointL { x: 200, y: 300 }, PointL { x: 300, y: 300 });
+    h.drag(PointL { x: 224, y: 300 }, PointL { x: 300, y: 300 });
     h.render();
     let saved: Vec<u16> = f.options.modifications().iter().map(|o| o.sidebar_width).collect();
     assert_eq!(saved.len(), 1, "one write for the whole drag: {saved:?}");
     assert_eq!(saved[0], 300);
     h.double_click(PointL { x: 300, y: 300 });
     h.render();
-    assert_eq!(f.options.modifications().last().map(|o| o.sidebar_width), Some(200), "a double click resets");
+    assert_eq!(f.options.modifications().last().map(|o| o.sidebar_width), Some(224), "a double click resets");
 }
 
 #[test]
@@ -294,10 +495,16 @@ fn current_row_follows_navigation() {
     let rows = sidebar::of(h.screen()).rows().to_vec();
     let pin = rows.iter().find(|r| r.kind == RowKind::Pin).expect("pin").key;
     let c = rows.iter().find(|r| r.kind == RowKind::Drive(b'C')).expect("C").key;
-    assert_eq!(sidebar::current_key(&rows, &location(&h)), Some(pin), "the deepest row holding the folder");
-    assert_eq!(sidebar::current_key(&rows, &Location::Fs(wp(r"C:\elsewhere"))), Some(c));
-    assert_eq!(sidebar::current_key(&rows, &Location::Fs(wp(r"E:\x"))), None);
-    assert_eq!(sidebar::current_key(&rows, &Location::Home), None);
+    let home = rows.iter().find(|r| r.kind == RowKind::Home).expect("Home").key;
+    assert_eq!(sidebar::current_key(&rows, &location(&h)), None, "a folder inside the pin has no entry of its own");
+    assert_eq!(
+        sidebar::current_key(&rows, &Location::Fs(wp(r"c:\MADE-UP\work"))),
+        Some(pin),
+        "the same path, any case"
+    );
+    assert_eq!(sidebar::current_key(&rows, &Location::Fs(wp(r"C:\"))), Some(c), "a drive's root is the drive's entry");
+    assert_eq!(sidebar::current_key(&rows, &Location::Fs(wp(r"C:\elsewhere"))), None);
+    assert_eq!(sidebar::current_key(&rows, &Location::Home), Some(home));
     // A click on a row goes there.
     let i = row_at(&h, |r| r.kind == RowKind::Drive(b'D'));
     h.click(row_pt(&h, i, 60, 0));
@@ -612,4 +819,55 @@ fn home_steps_stay_inside_their_section() {
     assert_eq!(home::step(items, b, oled_ui::Key::RIGHT, 4), None, "the last tile of the section");
     assert_eq!(home::step(items, 2, oled_ui::Key::UP, 4), None, "the first row of the drives");
     assert_eq!(home::step(items, 2, oled_ui::Key::DOWN, 4), Some(3));
+}
+
+#[test]
+fn trailing_pin_unpins_and_the_entry_still_opens() {
+    let f = Fakes::new();
+    let mut h = window_with(&f, opts_with_pins(&[r"C:\made-up\work", r"D:\made-up\media"]), WIDE, Location::Home);
+    let shared = shared_of(&h);
+    h.render();
+    let rows = sidebar::of(h.screen()).rows().to_vec();
+    let work = rows.iter().find(|r| r.kind == RowKind::Pin).expect("a pin").clone();
+    let pin = sidebar::of(h.screen()).pin_rect(work.key).expect("a pinned folder has its trailing pin");
+    let entry = sidebar::of(h.screen()).entry_rect(work.key).expect("shown");
+    assert!(pin.r <= entry.r && pin.l > entry.l + entry.w() / 2, "at the right end of the entry");
+    h.click(PointL { x: (pin.l + pin.r) / 2, y: (pin.t + pin.b) / 2 });
+    h.render();
+    assert_eq!(pins::paths(&shared).len(), 1, "one click unpins");
+    assert_eq!(pins::paths(&shared)[0], wp(r"D:\made-up\media"));
+    assert_eq!(location(&h), Location::Home, "the click did not open the folder");
+    // The entry's own area opens the folder.
+    let left = sidebar::of(h.screen()).rows().iter().position(|r| r.kind == RowKind::Pin).expect("the other pin");
+    h.click(row_pt(&h, left, 60, 0));
+    assert_eq!(location(&h), Location::Fs(wp(r"D:\made-up\media")));
+}
+
+#[test]
+fn keyboard_walks_the_entries_in_order_and_skips_labels() {
+    let f = Fakes::new();
+    let mut h = window_with(&f, opts_with_pins(&[r"C:\made-up\work"]), WIDE, Location::Home);
+    set_drives(&mut h, &pc_drives());
+    let rows = sidebar::of(h.screen()).rows().to_vec();
+    let home = rows.iter().position(|r| r.kind == RowKind::Home).expect("Home");
+    h.click(row_pt(&h, home, 60, 0));
+    h.render();
+    let slot_row = |h: &Harness<FilesScreen>| {
+        let n = h.focused().expect("the focus is in the sidebar");
+        let sb = sidebar::of(h.screen());
+        sb.rows().get(sb.first_row() + n.slot() as usize - 1).map(|r| r.kind)
+    };
+    let mut seen = vec![slot_row(&h)];
+    for _ in 0..6 {
+        h.key("Down");
+        h.render();
+        seen.push(slot_row(&h));
+    }
+    let want: Vec<Option<RowKind>> =
+        [RowKind::Home, RowKind::Pin, RowKind::Drive(b'C'), RowKind::Drive(b'D'), RowKind::NetHand, RowKind::Recycle]
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(&seen[..want.len()], &want[..], "Home, the pin, the drives, then the two hand-offs; labels are skipped");
+    assert_eq!(seen[want.len()], Some(RowKind::Recycle), "the last entry stays");
 }

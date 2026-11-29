@@ -1,0 +1,35 @@
+TabList
+  Tab "documents" [focusable, selected]
+    Button "Close tab"
+  Button "New tab" [focusable]
+Button "Back · Alt+←" [disabled]
+Button "Forward · Alt+→" [disabled]
+Button "Up to made-up · Alt+↑" [focusable]
+SearchInput "Search this folder" [focusable] "rep"
+  Button "Clear"
+Toolbar "Path"
+  Link "C:" [focusable]
+  Button "Subfolders"
+  Link "made-up" [focusable]
+  Button "Subfolders"
+  Link "documents" [focusable]
+  Button "Subfolders"
+  Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [disabled]
+  Button "Copy" [disabled]
+  Button "Paste" [disabled]
+  Button "Rename" [disabled]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable]
+ColumnHeader "Name" [focusable]
+ColumnHeader "Date modified" [focusable]
+ColumnHeader "Type" [focusable]
+ColumnHeader "Size" [focusable]
+Table "Name" 1 of 2
+  Row "report-final-v2.pdf" [focusable] 1 of 2
+  Row "report-final-v3.pdf" [focusable] 2 of 2
+Label "384 GB free of 1.81 TB"
+Label "System (C:)"
+Label "2 of 9 items"

@@ -83,7 +83,7 @@ options! {
             since: 1, reason: "The sidebar can be hidden.", ui: None,
         },
         /// 160..=400.
-        pub sidebar_width: u16 = 200 => {
+        pub sidebar_width: u16 = 224 => {
             json: "sidebar_width", slot: 7, fmt: Raw, gap: false,
             guide: "The sidebar's width in pixels, from 160 to 400.",
             since: 1, reason: "The sidebar can be resized.", ui: None,
@@ -116,6 +116,12 @@ options! {
             json: "pins_imported", slot: 12, fmt: Raw, gap: false,
             guide: "Set once the pins of the system's Quick access have been imported: true or false.",
             since: 1, reason: "The import runs once.", ui: None,
+        },
+        /// The details pane at the right of the list.
+        pub details_pane: bool = true => {
+            json: "details_pane", slot: 13, fmt: Raw, gap: true,
+            guide: "Show the details pane at the right of the list: true or false. A window narrower than 960 px hides it by itself without changing this.",
+            since: 1, reason: "The pane can be hidden.", ui: None,
         },
     }
 }

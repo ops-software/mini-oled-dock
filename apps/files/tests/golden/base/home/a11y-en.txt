@@ -5,29 +5,39 @@ TabList
 Button "Back · Alt+←" [disabled]
 Button "Forward · Alt+→" [disabled]
 Button "Up · Alt+↑" [disabled]
-Button "New" [focusable]
-Button "Sort" [focusable]
-Button "View" [focusable]
-Button "More" [focusable]
+SearchInput "Search this folder" [disabled] ""
 Toolbar "Path"
   Link "Home" [focusable]
   Button "Subfolders"
   Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [disabled]
+  Button "Copy" [disabled]
+  Button "Paste" [disabled]
+  Button "Rename" [disabled]
+  Button "Delete" [disabled]
+  Button "Sort" [focusable, expandable]
+  Button "View" [focusable, expandable]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable]
 Tree
-  Label "Pinned"
+  TreeItem "Home" [focusable, selected] level 1
+  Label "Quick access"
   TreeItem "documents" [focusable, expandable] level 1
+    Button "Remove from Quick access"
   TreeItem "projects" [focusable, expandable] level 1
+    Button "Remove from Quick access"
   TreeItem "media" [focusable, expandable] level 1
+    Button "Remove from Quick access"
   TreeItem "a-folder-with-a-rather-long-name" [focusable, expandable] level 1
+    Button "Remove from Quick access"
   Label "This PC"
   TreeItem "System (C:)" [focusable, expandable] level 1
   TreeItem "Data (D:)" [focusable, expandable] level 1
   Label "Network"
   TreeItem "Share (Z:)" [focusable, expandable] level 1
-  TreeItem "\\\\made-up-server\\projects" [focusable, expandable] level 1
-  TreeItem "Network ↗" [focusable] level 1
-  TreeItem "Recycle Bin ↗" [focusable] level 1
-Splitter "Resize panes" [focusable] 22.222221%
+Splitter "Resize panes" [focusable] 24.88889%
 ListItem "documents" [focusable]
 ListItem "projects" [focusable]
 ListItem "media" [focusable]
@@ -37,6 +47,5 @@ ListItem "Data (D:)" [focusable]
 ListItem "Share (Z:)" [focusable]
 ListItem "\\\\made-up-server\\projects" [focusable]
 ListItem "Recycle Bin ↗" [focusable]
-ListItem "Phones and other devices ↗" [focusable]
 ScrollBar 0%
 Label "0 items"

@@ -1,8 +1,6 @@
 //! What a worker thread or another window sends to a window (P3-files-app 2.2), through hub::Hub into Screen::data.
 //! Every field is plain data, so a Msg crosses threads.
 
-use std::sync::Arc;
-
 use oled_trust::frame::files::{Change, InstanceCmd, OpId};
 
 use crate::drives::DriveInfo;
@@ -82,22 +80,11 @@ pub enum JobDone {
         gen: Gen,
         done: SortDone,
     },
-    /// Stored in Shared.session.known.
+    /// Stored in Shared.session.known and Shared.known.
     KnownFolders(Vec<(KnownName, WidePath)>),
-    /// F1a.10 step 5, IconKey::Folder: (px, premultiplied BGRA).
-    StockFolderIcon(Option<(u16, Arc<[u8]>)>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KnownName {
-    Desktop,
-    Downloads,
-    Documents,
-    Pictures,
-    Music,
-    Videos,
-    Profile,
-}
+pub use crate::knownfolders::KnownName;
 
 /// p.send(Box::new(m)): false once the window is gone.
 pub fn post_msg(p: &oled_ui::host::Proxy, m: Msg) -> bool {

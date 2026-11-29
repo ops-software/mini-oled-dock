@@ -8,10 +8,14 @@ use oled_ui::UiLang;
 
 /// The keys whose English and Italian texts are the same on purpose (true cognates and pure placeholders). A key added
 /// later with identical texts joins this list in the same commit.
-const SAME_IN_BOTH: [&str; 13] = [
+const SAME_IN_BOTH: [&str; 18] = [
+    "files.filter.audio",
+    "files.filter.video",
     "files.app.title_beta",
     "files.app.beta",
     "files.app.home",
+    "files.side.home",
+    "files.side.known_desktop",
     "files.type.file",
     "files.size.b",
     "files.size.kb",
@@ -19,6 +23,7 @@ const SAME_IN_BOTH: [&str; 13] = [
     "files.size.gb",
     "files.size.tb",
     "files.ops.chip",
+    "files.ops.chip_paste",
     "files.ops.eta_min",
     "files.ops.eta_s",
     "files.side.drive",
@@ -364,7 +369,7 @@ fn freeze_items_compile() {
     // Plain values of the frozen types.
     let o = options::FilesOptions::default();
     assert!(
-        o.show_extensions && o.sidebar_visible && o.downloads_by_date && o.new_tab == "home" && o.sidebar_width == 200
+        o.show_extensions && o.sidebar_visible && o.downloads_by_date && o.new_tab == "home" && o.sidebar_width == 224
     );
     assert_eq!(session::Session::default(), session::Session::default());
     assert_eq!(window::timer(names::TIMER_NOTICE, TabId(0x0123_4567)), oled_ui::TimerId(0x0923_4567));
@@ -485,6 +490,11 @@ fn spec_rows() -> Vec<(Cmd, Vec<Chord>, Parity, Slice)> {
         (Cmd::OpenInExplorer, vec![c("Ctrl+Shift+O")], Ours, F2),
         (Cmd::Escape, vec![c("Esc")], Same, F1a),
         (Cmd::About, vec![], Ours, F4),
+        (Cmd::Cut, vec![c("Ctrl+X")], Same, F3),
+        (Cmd::Copy, vec![c("Ctrl+C")], Same, F3),
+        (Cmd::Paste, vec![c("Ctrl+V")], Same, F3),
+        (Cmd::FocusSearch, vec![c("Ctrl+F"), c("Ctrl+E"), c("F3")], Same, F4),
+        (Cmd::DetailsPane, vec![c("Alt+Shift+P")], Same, F4),
     ]);
     rows
 }
@@ -510,11 +520,6 @@ fn key_table_matches_spec() {
     // Not bound in F1-F4: Windows' or the kit's default applies.
     let t = keys::command_table(oled_ui::UiLang::EN);
     for free in [
-        "Ctrl+C",
-        "Ctrl+X",
-        "Ctrl+V",
-        "Ctrl+F",
-        "Ctrl+E",
         "Ctrl+P",
         "Ctrl+Shift+P",
         "F7",
@@ -1014,8 +1019,12 @@ fn gate_table() {
         }
     }
     assert!(WidePath::parse(&format!(r"{live}\..\..\x")).is_err(), "a path with .. never reaches the gate");
+    // The pure core above is the gate of a build with the switch off; this build has it on, so the system adapter
+    // lets a real path through to the operations host (which checks it there).
     let real = std::hint::black_box(gate::REAL_DATA_MUTATIONS);
-    assert!(!real, "real data stays off until FS-3 rows a to c are recorded");
+    assert!(real, "real data is on");
+    assert!(gate::may_mutate(&[&wp(r"C:\Users\tester\Documents\notes.txt")]));
+    assert!(!gate::may_mutate(&[]), "an empty request is never let through");
 }
 
 /// FilesScreen inside a screen that runs ops_ui::request for every MutReq it receives (request needs an EventCx).
@@ -1055,20 +1064,23 @@ fn request_is_gated() {
     let out = Rc::new(RefCell::new(Vec::new()));
     let r = Requester { s: screen(&f, 1, STARTUP_TAB), out: Rc::clone(&out) };
     let mut h = Harness::new(r, SizeL { w: 800, h: 500 }, 96, Tokens::oled());
+    // Real data on: a request for a real path reaches the operations seam (here the recorder), which checks it; an
+    // empty one and the rest of an earlier process's operation (no items known) never do.
     let outside = wp(r"C:\mod-files-made-up\projects\report-final-v2.pdf");
     h.send(Box::new(MutReq::Recycle(vec![outside.clone()])));
-    h.send(Box::new(MutReq::Rename { item: outside, to: "x.pdf".into() }));
+    h.send(Box::new(MutReq::Rename { item: outside.clone(), to: "x.pdf".into() }));
     h.send(Box::new(MutReq::Recycle(Vec::new())));
     h.send(Box::new(MutReq::ResumeRest(OpId(9))));
-    assert_eq!(*out.borrow(), [None, None, None, None]);
-    assert!(f.ops.calls().is_empty(), "nothing reached the operations helper");
+    assert_eq!(*out.borrow(), [Some(OpId(1)), Some(OpId(2)), None, None]);
+    let item = oled_trust::frame::files::ItemRef::Path(outside.clone());
+    assert_eq!(f.ops.calls(), [OpsCall::Recycle(vec![item]), OpsCall::Rename(outside, "x.pdf".into())]);
     let root = TempRoot::new("request_is_gated");
     let file = wp(&root.file("report-final-v3.pdf", b"x").to_string_lossy());
     let dir = wp(&root.path().to_string_lossy());
     h.send(Box::new(MutReq::Recycle(vec![file.clone()])));
     h.send(Box::new(MutReq::NewFolder { parent: dir.clone(), name: "projects".into() }));
     h.send(Box::new(MutReq::Rename { item: file.clone(), to: "report-final-v4.pdf".into() }));
-    assert_eq!(out.borrow()[4..], [Some(OpId(1)), Some(OpId(2)), Some(OpId(3))]);
+    assert_eq!(out.borrow()[4..], [Some(OpId(3)), Some(OpId(4)), Some(OpId(5))]);
     // A destination that is not one valid name is refused before the gate and the helper, even inside a root.
     for to in ["..", r"a\b", "a/b", ""] {
         h.send(Box::new(MutReq::Rename { item: file.clone(), to: to.into() }));
@@ -1076,9 +1088,9 @@ fn request_is_gated() {
     h.send(Box::new(MutReq::NewFolder { parent: dir.clone(), name: r"a\b".into() }));
     h.send(Box::new(MutReq::Rename { item: wp(r"C:\"), to: "x".into() }));
     assert_eq!(out.borrow()[7..], [None, None, None, None, None, None]);
-    assert_eq!(f.ops.calls().len(), 3, "no further call reached the operations helper");
-    assert_eq!(f.ops.calls()[0], OpsCall::Recycle(vec![oled_trust::frame::files::ItemRef::Path(file)]));
-    assert_eq!(f.ops.calls()[1], OpsCall::NewFolder(dir, "projects".into()));
+    assert_eq!(f.ops.calls().len(), 5, "no further call reached the operations helper");
+    assert_eq!(f.ops.calls()[2], OpsCall::Recycle(vec![oled_trust::frame::files::ItemRef::Path(file)]));
+    assert_eq!(f.ops.calls()[3], OpsCall::NewFolder(dir, "projects".into()));
     f.ops.set_fail(Some(files_engine::ops_client::OpsError::Unavailable("gone")));
     h.send(Box::new(MutReq::Recycle(vec![wp(&root.path().join("report-final-v3.pdf").to_string_lossy())])));
     assert_eq!(out.borrow().last(), Some(&None), "an unavailable helper is a notice, not an op");

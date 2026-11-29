@@ -39,3 +39,9 @@ fn scroll_strip() {
 fn table_4k_full() {
     check("table_4k_full");
 }
+
+#[test]
+#[ignore = "a release bench: cargo test --release -p gallery --test bench -- --ignored"]
+fn charts_4k() {
+    check("charts_4k");
+}

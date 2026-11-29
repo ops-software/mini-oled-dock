@@ -81,9 +81,31 @@ pub struct TextField {
     drag_anchor: Option<usize>,
     /// A gallery page paints the field as focused without the dispatcher (preview_state).
     look_focused: bool,
+    /// A gallery page paints the field as under the pointer.
+    look_hot: bool,
     /// The width the field asks for, logical px.
     width: i32,
+    /// The click-language look (opt-in): 32 high, a leading glyph, a keycap or the clear cross at the right.
+    click: bool,
+    leading: Option<Glyph>,
+    keycap: Option<Text>,
+    keycap_rect: RectP,
 }
+
+/// The click-language geometry, logical px: padding at the sides, the leading glyph and its gap, the clear cross, the
+/// keycap (padding at its sides, height) and the field's right margin before a keycap.
+const CLICK_PAD: i32 = 10;
+const CLICK_GLYPH: i32 = 16;
+const CLICK_GLYPH_GAP: i32 = 8;
+const CLICK_CLEAR: i32 = 24;
+const KEYCAP_PAD: i32 = 5;
+const KEYCAP_H: i32 = 20;
+const KEYCAP_EDGE: i32 = 6;
+/// The disabled field's plate and rim alphas.
+const OFF_FILL_A: u32 = 7;
+const OFF_RIM_A: u32 = 26;
+/// The keycap's rim alpha.
+const KEYCAP_RIM_A: u32 = 42;
 
 impl TextField {
     pub fn new(id: WidgetId, kind: FieldKind) -> TextField {
@@ -109,8 +131,39 @@ impl TextField {
             highlight: None,
             drag_anchor: None,
             look_focused: false,
+            look_hot: false,
             width: 240,
+            click: false,
+            leading: None,
+            keycap: None,
+            keycap_rect: RectP::EMPTY,
         }
+    }
+
+    /// The click-language look: h 32, radius 7, padding 10, the leading glyph (a Search field has the magnifier), the
+    /// keycap at the right end until the field holds text, then a 24 px clear cross; the focused field has a 1 px accent
+    /// rim and no outer ring.
+    /// For galleries: paints the field as under the pointer.
+    pub fn preview_hot(&mut self, on: bool) {
+        self.look_hot = on;
+    }
+
+    pub fn set_click_style(&mut self, on: bool) {
+        self.click = on;
+    }
+
+    /// A 16 px glyph at the left of the click style (None: the Search kind's magnifier, or none).
+    pub fn set_leading_glyph(&mut self, g: Option<Glyph>) {
+        self.leading = g;
+    }
+
+    /// The keycap at the right end of the click style ("Ctrl+F"), shown while the field is empty.
+    pub fn set_keycap(&mut self, caption: Option<Text>) {
+        self.keycap = caption;
+    }
+
+    fn leading_glyph(&self) -> Option<Glyph> {
+        self.leading.or((self.kind == FieldKind::Search).then_some(Glyph::Search))
     }
 
     pub fn text(&self) -> &str {
@@ -629,7 +682,7 @@ impl Widget for TextField {
 
     fn layout(&mut self, cx: &mut LayoutCx, rect: RectP) {
         self.font = cx.font(TypeRole::Body);
-        let h = cx.px(cx.tokens().size.control_h);
+        let h = cx.px(if self.click { cx.tokens().size.click_h } else { cx.tokens().size.control_h });
         let rename = matches!(self.kind, FieldKind::Rename { .. });
         self.plate = if rename || rect.h() <= h {
             rect
@@ -637,15 +690,38 @@ impl Widget for TextField {
             let t = rect.t + (rect.h() - h) / 2;
             RectP { l: rect.l, t, r: rect.r, b: t + h }
         };
-        let side = cx.px(20);
+        let side = cx.px(if self.click { CLICK_CLEAR } else { 20 });
         self.clear_rect = if self.clear_visible() {
             let y = self.plate.t + (self.plate.h() - side) / 2;
             RectP::wh(self.plate.r - cx.px(4) - side, y, side, side)
         } else {
             RectP::EMPTY
         };
-        let left = if self.kind == FieldKind::Search { cx.px(30) } else { cx.px(8) };
-        let right = if self.clear_rect.is_empty() { self.plate.r - cx.px(8) } else { self.clear_rect.l - cx.px(4) };
+        self.keycap_rect = RectP::EMPTY;
+        if self.click && self.clear_rect.is_empty() && self.enabled {
+            if let Some(cap) = self.keycap.clone() {
+                let font = cx.font(TypeRole::Small);
+                let (w, kh) = (cx.text().width(&cap, font) + 2 * cx.px(KEYCAP_PAD), cx.px(KEYCAP_H));
+                let y = self.plate.t + (self.plate.h() - kh) / 2;
+                self.keycap_rect = RectP::wh(self.plate.r - cx.px(KEYCAP_EDGE) - w, y, w, kh);
+            }
+        }
+        let left = if self.click {
+            cx.px(CLICK_PAD) + if self.leading_glyph().is_some() { cx.px(CLICK_GLYPH + CLICK_GLYPH_GAP) } else { 0 }
+        } else if self.kind == FieldKind::Search {
+            cx.px(30)
+        } else {
+            cx.px(8)
+        };
+        let right = if !self.clear_rect.is_empty() {
+            self.clear_rect.l - cx.px(4)
+        } else if !self.keycap_rect.is_empty() {
+            self.keycap_rect.l - cx.px(8)
+        } else if self.click {
+            self.plate.r - cx.px(CLICK_PAD)
+        } else {
+            self.plate.r - cx.px(8)
+        };
         self.text_rect =
             RectP { l: self.plate.l + left, t: self.plate.t, r: right.max(self.plate.l + left), b: self.plate.b };
         let margin = cx.px(8);
@@ -690,7 +766,21 @@ impl Widget for TextField {
         let radius = cx.px(if rename { cx.tokens().radius.xs } else { cx.tokens().radius.s });
         let c = cx.tokens().color.clone();
         let plate = self.plate;
-        let fill = if !self.enabled {
+        // Under high contrast the resolver's inks are the rule: no alpha is laid over them.
+        let hc = cx.tokens().high_contrast;
+        let fill = if self.click && !rename {
+            if !self.enabled {
+                if hc {
+                    c.fill_control_off
+                } else {
+                    c.fill_control_off.with_a(OFF_FILL_A)
+                }
+            } else if focused {
+                c.fill_field_focus
+            } else {
+                c.fill_control
+            }
+        } else if !self.enabled {
             c.fill_control_off
         } else if cx.hot(id) && !focused {
             c.fill_control_hot
@@ -704,6 +794,20 @@ impl Widget for TextField {
         cx.fill(plate, radius, fill);
         let rim = if self.error.is_some() {
             c.accent_danger
+        } else if self.click && !rename {
+            if !self.enabled {
+                if hc {
+                    c.rim_control
+                } else {
+                    c.rim_control.with_a(OFF_RIM_A)
+                }
+            } else if focused {
+                c.accent_ui
+            } else if cx.hot(id) || self.look_hot {
+                c.rim_field_hot
+            } else {
+                c.rim_control
+            }
         } else if focused {
             Ink { a: 170, ..c.fg_secondary }
         } else {
@@ -716,7 +820,13 @@ impl Widget for TextField {
             cx.stroke(plate, radius, 1, rim);
         }
         let ink = if self.enabled { c.fg_primary } else { c.fg_disabled };
-        if self.kind == FieldKind::Search {
+        if self.click && !rename {
+            if let Some(g) = self.leading_glyph() {
+                let side = cx.px(CLICK_GLYPH);
+                let r = RectP::wh(plate.l + cx.px(CLICK_PAD), plate.t + (plate.h() - side) / 2, side, side);
+                cx.glyph(r, g, if self.enabled { c.fg_secondary } else { c.fg_disabled });
+            }
+        } else if self.kind == FieldKind::Search {
             let g = cx.px(16);
             let r = RectP::wh(plate.l + cx.px(8), plate.t + (plate.h() - g) / 2, g, g);
             cx.glyph(r, Glyph::Search, if self.enabled { c.fg_secondary } else { c.fg_disabled });
@@ -741,13 +851,14 @@ impl Widget for TextField {
         let text_ink = ink;
         let show_caret = focused && self.caret_on && self.enabled;
         let tr = self.text_rect;
+        let ph_inset = if self.click { 0 } else { cx.px(3) };
         cx.with_clip(clip, &mut |cx: &mut PaintCx| {
             if let Some((x0, x1)) = sel_x {
                 cx.fill(RectP { l: tx + x0, t: ty, r: tx + x1, b: ty + l.height }, 0, sel_fill);
             }
             if empty {
                 if let Some(p) = &ph {
-                    let inset = cx.px(3);
+                    let inset = ph_inset;
                     cx.text_in(
                         p,
                         TypeRole::Body,
@@ -769,11 +880,16 @@ impl Widget for TextField {
                 }
             }
         });
+        if let (Some(cap), false) = (&self.keycap, self.keycap_rect.is_empty()) {
+            let kr = self.keycap_rect;
+            cx.stroke(kr, cx.px(4), cx.px(1).max(1), if hc { c.fg_primary } else { c.fg_primary.with_a(KEYCAP_RIM_A) });
+            crate::widgets::paint::text_centered(cx, cap, TypeRole::Small, kr, c.fg_tertiary);
+        }
         if !self.clear_rect.is_empty() {
             let cid = NodeId::new(self.id, SLOT_CLEAR);
             let r = self.clear_rect;
             if cx.hot(cid) {
-                cx.fill(r, cx.px(5), c.fill_hover);
+                cx.fill(r, if self.click { cx.px(4) } else { cx.px(5) }, c.fill_hover);
             }
             let icon = cx.px(12);
             let g = RectP::wh(r.l + (r.w() - icon) / 2, r.t + (r.h() - icon) / 2, icon, icon);
@@ -862,7 +978,8 @@ impl Widget for TextField {
     }
 
     fn preferred(&mut self, cx: &mut LayoutCx) -> SizeP {
-        SizeP { w: cx.px(self.width), h: cx.px(cx.tokens().size.control_h) }
+        let h = if self.click { cx.tokens().size.click_h } else { cx.tokens().size.control_h };
+        SizeP { w: cx.px(self.width), h: cx.px(h) }
     }
 }
 

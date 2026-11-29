@@ -66,6 +66,81 @@ pub const SCROLLBAR_REST: u32 = 50;
 /// Scrollbar thumb alpha when hot or dragged.
 pub const SCROLLBAR_HOT: u32 = 110;
 
+// Click language of the kit windows (alpha out of 255): white over the window background. The dock keeps reading
+// the constants above; the kit resolves its plates and rims from these.
+/// Alpha: hover plate.
+pub const CLICK_HOVER: u32 = 26;
+/// Alpha: rim of the hover plate.
+pub const CLICK_HOVER_RIM: u32 = 46;
+/// Alpha: pressed plate.
+pub const CLICK_PRESS: u32 = 42;
+/// Alpha: selected row, "on" toggle, chosen segment.
+pub const CLICK_SELECTED: u32 = 34;
+/// Alpha: selected and hovered.
+pub const CLICK_SELECTED_HOT: u32 = 44;
+/// Alpha: selection while the window is inactive.
+pub const CLICK_SELECTED_INACTIVE: u32 = 22;
+/// Alpha: current entry of a rail, sidebar or resource list.
+pub const CLICK_NAV_SELECTED: u32 = 28;
+/// Alpha: field and plate button at rest.
+pub const CLICK_CONTROL: u32 = 15;
+/// Alpha: rim of a field or plate button.
+pub const CLICK_CONTROL_RIM: u32 = 38;
+/// Alpha: plate button under the pointer.
+pub const CLICK_CONTROL_HOT: u32 = 28;
+/// Alpha: disabled plate button.
+pub const CLICK_CONTROL_OFF: u32 = 10;
+/// Alpha: menu button while its menu is open.
+pub const CLICK_OPEN: u32 = 38;
+/// Alpha: rim of an open menu button.
+pub const CLICK_OPEN_RIM: u32 = 58;
+/// Alpha: active tab.
+pub const CLICK_TAB_ACTIVE: u32 = 22;
+/// Alpha: rim of the active tab.
+pub const CLICK_TAB_ACTIVE_RIM: u32 = 42;
+/// Alpha: field rim under the pointer.
+pub const CLICK_FIELD_HOT_RIM: u32 = 68;
+/// Alpha: secondary dialog button at rest.
+pub const CLICK_DIALOG: u32 = 22;
+/// Alpha: rim of a secondary dialog button.
+pub const CLICK_DIALOG_RIM: u32 = 51;
+/// Alpha: secondary dialog button under the pointer.
+pub const CLICK_DIALOG_HOT: u32 = 34;
+/// Alpha: rim of a hovered secondary dialog button.
+pub const CLICK_DIALOG_HOT_RIM: u32 = 68;
+/// Alpha: secondary dialog button pressed.
+pub const CLICK_DIALOG_PRESS: u32 = 44;
+/// Alpha: inline row action.
+pub const CLICK_INLINE: u32 = 38;
+/// Alpha: rim of an inline row action.
+pub const CLICK_INLINE_RIM: u32 = 58;
+/// Alpha: inline row action under the pointer.
+pub const CLICK_INLINE_HOT: u32 = 46;
+/// Alpha: rim of a hovered inline row action.
+pub const CLICK_INLINE_HOT_RIM: u32 = 68;
+/// Alpha: inline row action pressed.
+pub const CLICK_INLINE_PRESS: u32 = 58;
+/// Alpha: command band panel.
+pub const CLICK_BAND: u32 = 11;
+/// Alpha: rim of the command band panel.
+pub const CLICK_BAND_RIM: u32 = 29;
+/// Alpha: tooltip rim.
+pub const CLICK_TOOLTIP_RIM: u32 = 58;
+/// Alpha: danger plate under the pointer.
+pub const CLICK_DANGER_HOVER: u32 = 26;
+/// Alpha: rim of the danger plate under the pointer.
+pub const CLICK_DANGER_HOVER_RIM: u32 = 89;
+/// Alpha: danger plate pressed.
+pub const CLICK_DANGER_PRESS: u32 = 51;
+/// Alpha: fill of a field with focus (accent).
+pub const CLICK_FIELD_FOCUS: u32 = 16;
+/// Alpha: heat plate, step 2.
+pub const HEAT_PLATE_2: u32 = 26;
+/// Alpha: heat plate, step 3.
+pub const HEAT_PLATE_3: u32 = 43;
+/// Alpha: heat plate, step 4.
+pub const HEAT_PLATE_4: u32 = 66;
+
 // Colour: RGB.
 /// Background.
 pub const BG: (u32, u32, u32) = (0, 0, 0);
@@ -75,6 +150,14 @@ pub const FG_ON_SELECTED: (u32, u32, u32) = (0, 0, 0);
 pub const ACCENT_ATTENTION: (u32, u32, u32) = (255, 140, 0);
 /// Danger accent.
 pub const ACCENT_DANGER: (u32, u32, u32) = (255, 69, 58);
+/// Resource hue: CPU.
+pub const RES_CPU: (u32, u32, u32) = (0x4E, 0xA4, 0xE8);
+/// Resource hue: memory.
+pub const RES_MEM: (u32, u32, u32) = (0x91, 0x63, 0xD5);
+/// Resource hue: disk (and drive capacity).
+pub const RES_DISK: (u32, u32, u32) = (0x4C, 0xCB, 0x9A);
+/// Resource hue: network.
+pub const RES_NET: (u32, u32, u32) = (0xD4, 0x5A, 0x92);
 
 // Type.
 /// One text style: pixel size, line height, weight and whether it uses the display face.
@@ -98,6 +181,10 @@ pub const SECTION: TypeToken = TypeToken { px: 12, line: 16, weight: 600, displa
 pub const TITLE: TypeToken = TypeToken { px: 20, line: 28, weight: 600, display: true };
 /// Large figures.
 pub const DISPLAY: TypeToken = TypeToken { px: 32, line: 40, weight: 300, display: true };
+/// Tabular figures of a strip.
+pub const FIGURE: TypeToken = TypeToken { px: 20, line: 24, weight: 600, display: true };
+/// Subtitles (a file name above its details).
+pub const SUBTITLE: TypeToken = TypeToken { px: 15, line: 20, weight: 600, display: false };
 
 /// Faces for text, first choice first.
 pub const FACE_TEXT: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
@@ -147,6 +234,8 @@ pub const ROW_COMFORT: i32 = 44;
 pub const ROW_DENSE: i32 = 24;
 /// Size: control h.
 pub const CONTROL_H: i32 = 28;
+/// Size: control height of Tasks and Folio.
+pub const CLICK_H: i32 = 32;
 /// Size: toggle w.
 pub const TOGGLE_W: i32 = 32;
 /// Size: toggle h.
@@ -285,9 +374,10 @@ pub const CARET_BLINK: u32 = 500;
 /// Duration: caret blink for.
 pub const CARET_BLINK_FOR: u32 = 5000;
 
-/// Focus ring width in device px: 1.5 logical px rounded half up.
+/// Kit focus ring width in device px: 2 logical px rounded half up (2, 3, 3, 4 at 96, 120, 144, 192 DPI). The dock draws
+/// its own ring.
 pub const fn rim_focus_px(dpi: u32) -> i32 {
-    (15 * dpi as i32 + 480) / 960
+    (2 * dpi as i32 + 48) / 96
 }
 
 #[cfg(test)]
@@ -429,9 +519,63 @@ mod tests {
     #[test]
     fn focus_ring_rounds_half_up() {
         assert_eq!(rim_focus_px(96), 2);
-        assert_eq!(rim_focus_px(120), 2);
-        assert_eq!(rim_focus_px(144), 2);
-        assert_eq!(rim_focus_px(192), 3);
+        assert_eq!(rim_focus_px(120), 3);
+        assert_eq!(rim_focus_px(144), 3);
+        assert_eq!(rim_focus_px(192), 4);
+    }
+
+    #[test]
+    fn click_tokens_match_the_table() {
+        let got = [
+            CLICK_HOVER,
+            CLICK_HOVER_RIM,
+            CLICK_PRESS,
+            CLICK_SELECTED,
+            CLICK_SELECTED_HOT,
+            CLICK_SELECTED_INACTIVE,
+            CLICK_NAV_SELECTED,
+            CLICK_CONTROL,
+            CLICK_CONTROL_RIM,
+            CLICK_CONTROL_HOT,
+            CLICK_CONTROL_OFF,
+            CLICK_OPEN,
+            CLICK_OPEN_RIM,
+            CLICK_TAB_ACTIVE,
+            CLICK_TAB_ACTIVE_RIM,
+            CLICK_FIELD_HOT_RIM,
+            CLICK_DIALOG,
+            CLICK_DIALOG_RIM,
+            CLICK_DIALOG_HOT,
+            CLICK_DIALOG_HOT_RIM,
+            CLICK_DIALOG_PRESS,
+            CLICK_INLINE,
+            CLICK_INLINE_RIM,
+            CLICK_INLINE_HOT,
+            CLICK_INLINE_HOT_RIM,
+            CLICK_INLINE_PRESS,
+            CLICK_BAND,
+            CLICK_BAND_RIM,
+            CLICK_TOOLTIP_RIM,
+            CLICK_DANGER_HOVER,
+            CLICK_DANGER_HOVER_RIM,
+            CLICK_DANGER_PRESS,
+            CLICK_FIELD_FOCUS,
+            HEAT_PLATE_2,
+            HEAT_PLATE_3,
+            HEAT_PLATE_4,
+        ];
+        let want = [
+            26, 46, 42, 34, 44, 22, 28, 15, 38, 28, 10, 38, 58, 22, 42, 68, 22, 51, 34, 68, 44, 38, 58, 46, 68, 58, 11,
+            29, 58, 26, 89, 51, 16, 26, 43, 66,
+        ];
+        assert_eq!(got, want);
+        assert_eq!(CLICK_H, 32);
+        assert_eq!(RES_CPU, (0x4E, 0xA4, 0xE8));
+        assert_eq!(RES_MEM, (0x91, 0x63, 0xD5));
+        assert_eq!(RES_DISK, (0x4C, 0xCB, 0x9A));
+        assert_eq!(RES_NET, (0xD4, 0x5A, 0x92));
+        assert_eq!(FIGURE, TypeToken { px: 20, line: 24, weight: 600, display: true });
+        assert_eq!(SUBTITLE, TypeToken { px: 15, line: 20, weight: 600, display: false });
     }
 
     #[test]

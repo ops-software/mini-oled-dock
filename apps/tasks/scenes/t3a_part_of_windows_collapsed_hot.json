@@ -1,7 +1,7 @@
 {
  "size": [
   760,
-  520
+  572
  ],
  "machine": {
   "logical_cpus": 16,
@@ -90,7 +90,7 @@
    "image": "svchost.exe",
    "path": "C:\\Windows\\System32\\svchost.exe",
    "cpu": [
-    7
+    16
    ],
    "ws_private": 50331648,
    "io": [

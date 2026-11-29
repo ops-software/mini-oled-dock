@@ -15,7 +15,7 @@ use oled_ui::{Chord, CommandId, Key, Lang, Mods, PointL, SizeL, Tokens, UiLang};
 use tasks::app::args::{self, Cli, PreviewLang};
 use tasks::app::exec::{ActionDone, Outcome, RecordingExecutor};
 use tasks::app::launch::RecordingLauncher;
-use tasks::app::options::{parse_text, Density, OpenSort, TasksOptions, DEFAULT_REFRESH};
+use tasks::app::options::{parse_text, Density, OpenSort, RailMode, StripMode, TasksOptions, DEFAULT_REFRESH};
 use tasks::app::presence::{DisplayPower, PresenceMsg};
 use tasks::app::resolver::ResolverDone;
 use tasks::app::sampling::Status;
@@ -53,14 +53,18 @@ fn skeleton_renders_black_with_the_chrome() {
     let (mut h, launcher, exec) = harness();
     let img = h.render();
     assert_eq!((img.w, img.h), (640, 560));
-    // T1a draws the toolbar and the gauge header (the first 104 px); with no frame yet, the list area stays black.
-    let list_top = 44 + 60;
+    // The left bar (48 px collapsed in this narrow window), the page head, the strip (one line in this low window), the
+    // command band and the column header (the first 168 px) are drawn, and the status line (28 px) closes the pane; with no frame yet, the list area between them stays
+    // black.
+    let (pane_l, list_top, status_h) = (48usize, 52 + 32 + 52 + 32, 28usize);
+    let w = img.w as usize;
+    let rows = list_top..(img.h as usize - status_h);
     assert!(
-        img.px.iter().skip(img.w as usize * list_top).all(|&p| p == 0xFF00_0000),
+        rows.clone().all(|y| img.px[y * w + pane_l..(y + 1) * w].iter().all(|&p| p == 0xFF00_0000)),
         "an opaque black list area before the first frame"
     );
     let dump = h.a11y_dump();
-    assert!(dump.lines().any(|l| l.starts_with("Toolbar")), "the window's toolbar node:\n{dump}");
+    assert!(dump.lines().any(|l| l.starts_with("Tree")), "the window's left bar node:\n{dump}");
     h.assert_named();
     assert!(h.is_idle());
     assert!(launcher.reqs.lock().unwrap().is_empty() && exec.batches.lock().unwrap().is_empty());
@@ -75,7 +79,7 @@ fn skeleton_renders_black_with_the_chrome() {
         Tokens::oled(),
     )
     .lang(Lang::It);
-    assert!(it.a11y_dump().contains("Toolbar"));
+    assert!(it.a11y_dump().contains("Tree"));
 }
 
 #[test]
@@ -101,20 +105,25 @@ fn args_parse_cases() {
 /// The calls of the F-T5 hook table and of run_pipeline, in the table's order.
 const HOOKS: &[&str] = &[
     // layout
-    "self.chrome.layout(",
+    "self.chrome.layout_rail(",
+    "self.chrome.layout_head(",
     "self.notices.error_band(",
-    "self.header.layout(",
+    "strip::layout(",
+    "band::layout(",
     "self.table.layout(",
     "self.notices.line(",
+    "self.chrome.layout_status(",
     "cx.set_toast_baseline(",
     // paint
     "self.chrome.paint(",
     "self.notices.paint_error_band(",
-    "self.header.paint(",
+    "strip::paint(",
+    "band::paint(",
     "order::on_paint_anim(",
     "self.table.paint(",
     "search::paint_empty(",
     "self.notices.paint_line(",
+    "self.chrome.paint_status(",
     "order::paint_flash(",
     // the end of the first paint
     "self.first_paint.set(Some(sampling::ms_since_start()))",
@@ -123,6 +132,7 @@ const HOOKS: &[&str] = &[
     "show::on_first_paint(",
     // input
     "sampling::on_input(",
+    "strip::on_pointer(",
     // Command
     "commands::dispatch(",
     // Timer
@@ -130,8 +140,10 @@ const HOOKS: &[&str] = &[
     "state::on_timer(",
     "order::on_timer(",
     "actions::on_timer(",
-    // Esc
+    // Ctrl+Tab, Esc
+    "keys::page_chord(",
     "search::on_esc(",
+    "self.chrome.field_focused(",
     "selection::on_esc(",
     // other keys
     "keys::on_key(",
@@ -144,10 +156,8 @@ const HOOKS: &[&str] = &[
     "self.chrome.event(",
     "commands::dispatch(",
     "search::on_query(",
-    // header
-    "self.header.event(",
-    "self.v.set_sort(",
-    "grouped::header_menu(",
+    // the strip
+    "strip::route(",
     // table
     "self.table.event(",
     "order::on_table_out(",
@@ -169,13 +179,16 @@ const HOOKS: &[&str] = &[
     // the end of every call
     "self.ctl.paused = self.v.paused()",
     "self.ctl.mode = self.v.mode()",
+    "self.ctl.page = self.chrome.page()",
+    "self.ctl.cells = strip::cells(self)",
     "self.ctl.machine_cpu_pct = self.v.machine_cpu_pct()",
     "grouped::windows_rows_visible(",
     "sampling::sync(",
     "self.chrome.set_status(",
     "sampling::status(",
-    "self.header.set_held(",
     "order::is_held(",
+    "self.chrome.set_held(",
+    "strip::sync_close(",
     // run_pipeline
     "self.rows.clear()",
     "self.v.merge(",
@@ -245,7 +258,7 @@ fn every_route_runs() {
     h.advance(2_100);
     let s = h.screen();
     assert_eq!(s.view().mode(), ViewMode::Grouped, "grouped::initial_mode: a first start opens Grouped");
-    assert!(s.header().held(), "the pointer and the keys held the order a moment ago");
+    assert!(s.chrome().held(), "the pointer and the keys held the order a moment ago");
     assert_eq!(s.chrome().status(), Some(Status::Every { period_ms: 1000 }), "sampling::status's stub");
     let c = s.control_inputs();
     assert!(c.minimised && !c.cloaked && c.display_off && c.active && !c.windows_rows_visible);
@@ -256,7 +269,7 @@ fn every_route_runs() {
     assert!(exec.batches.lock().unwrap().is_empty(), "nothing acted on");
     // The hold ends by its own timer.
     h.advance(6_000);
-    assert!(!h.screen().header().held(), "the hold ended");
+    assert!(!h.screen().chrome().held(), "the hold ended");
     assert!(h.is_idle(), "only the named one-shots were armed");
 }
 
@@ -268,6 +281,9 @@ fn options_roundtrip_in_tf0() {
         density: Density::Standard,
         always_on_top: false,
         open_sorted_by: OpenSort::Auto,
+        rail: RailMode::Names,
+        resource_strip: StripMode::Auto,
+        details_columns: Vec::new(),
     };
     assert_eq!(d, want);
     assert_eq!(DEFAULT_REFRESH, Refresh::One);
@@ -303,7 +319,7 @@ fn placeholders(text: &str) -> BTreeSet<String> {
 }
 
 /// The number of keys of the beta (later groups only append, both files at once).
-const KEYS: usize = 121;
+const KEYS: usize = 334;
 
 #[test]
 fn strings_complete() {
@@ -408,7 +424,7 @@ fn commands_table_is_valid() {
     // Every command's chord and alt chord against the plan's table (TF0); the menu-only commands have neither. A chord
     // string Chord::parse cannot read fails table() above, so a typo cannot drop a chord without a word.
     let t = commands::table(UiLang::EN).unwrap();
-    let want: [(CommandId, Option<&str>, Option<&str>); 31] = [
+    let want: [(CommandId, Option<&str>, Option<&str>); 59] = [
         (commands::PAGE_PROCESSES, Some("Ctrl+1"), None),
         (commands::FIND, Some("Ctrl+F"), None),
         (commands::SAMPLE_NOW, Some("F5"), None),
@@ -440,6 +456,34 @@ fn commands_table_is_valid() {
         (commands::OPEN_SORTED_MEMORY, None, None),
         (commands::ABOUT, None, None),
         (commands::RESTART_TO_UPDATE, None, None),
+        (commands::PAGE_PERFORMANCE, Some("Ctrl+2"), None),
+        (commands::PAGE_DETAILS, Some("Ctrl+3"), None),
+        (commands::RAIL_TOGGLE, Some("Ctrl+B"), None),
+        (commands::STRIP_AUTO, None, None),
+        (commands::STRIP_LINE, None, None),
+        (commands::STRIP_OFF, None, None),
+        (commands::ACCENT_COLOUR, None, None),
+        (commands::CLOSE_ONLY, None, None),
+        (commands::END_ONLY, None, None),
+        (commands::EFFICIENCY, None, None),
+        (commands::PRIO_HIGH, None, None),
+        (commands::PRIO_ABOVE, None, None),
+        (commands::PRIO_NORMAL, None, None),
+        (commands::PRIO_BELOW, None, None),
+        (commands::PRIO_LOW, None, None),
+        (commands::PRIO_RESTORE, None, None),
+        (commands::OPEN_PATH, None, None),
+        (commands::PROPERTIES, None, None),
+        (commands::SEARCH_ONLINE, None, None),
+        (commands::COPY_PATH, None, None),
+        (commands::RESTART_EXPLORER, None, None),
+        (commands::GO_DETAILS, None, None),
+        (commands::EXPAND_ROW, None, None),
+        (commands::COLLAPSE_ROW, None, None),
+        (commands::BAND_PRIORITY, None, None),
+        (commands::COLUMNS, None, None),
+        (commands::COPY_PERF_DATA, None, None),
+        (commands::RUN_NEW, Some("Ctrl+N"), None),
     ];
     assert_eq!(want.map(|w| w.0), commands::ALL, "the expected chords name every command once, in table order");
     let label = |c: Option<Chord>| c.map(|c| c.label(UiLang::EN));

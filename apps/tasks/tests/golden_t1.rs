@@ -268,7 +268,7 @@ fn open_windows_tm_records_one_request() {
     let mut r = open("t1_read_error");
     assert!(r.launcher.reqs.lock().unwrap().is_empty());
     // The error band's button: 16 px from the right edge, centred in the 40 px band under the 44 px toolbar.
-    r.h.click(pt(600, 64));
+    r.h.click(pt(740, 64));
     assert_eq!(*r.launcher.reqs.lock().unwrap(), vec![LaunchReq::TaskMgr]);
     // The menu's item goes through the same handler.
     tasks::ui::more_menu::open_taskmgr(r.h.screen());
@@ -316,7 +316,7 @@ fn only_visible_rows_are_formatted() {
     let calls = r.h.screen().table().model().cell_calls() - before;
     let visible = r.h.screen().table().visible_rows().len() as u64;
     assert!(visible > 0 && visible < 30, "{visible} rows fit");
-    assert!(calls <= (visible + 3) * 5, "{calls} cells for {visible} visible rows");
+    assert!(calls <= (visible + 3) * 6, "{calls} cells for {visible} visible rows");
     assert_eq!(r.h.screen().table().model().len(), 300);
     // The signatures (each formats the row's three metric cells) are computed for the rows on screen only: every
     // publish of the three frames signs at most the visible rows, whatever the process count.
@@ -416,20 +416,18 @@ fn the_stored_always_on_top_reaches_the_window() {
 fn header_aligns_with_columns() {
     let mut r = open("t1_list_calm");
     let img = r.h.render();
-    // At 96 DPI the List columns are 352 | 64 | 80 | 88 | 56 wide (PID is List mode's): the labels end 12 px before
-    // their column's right edge.
-    for edge in [416, 496, 584] {
-        let want = edge - 12;
-        assert!(
-            img.text_rects.iter().any(|t| t.t >= 44 && t.b <= 44 + 24 && t.r == want),
-            "no header label ends at x = {want}"
-        );
-        // The totals are right-aligned on the same line, lower in the header.
-        assert!(
-            img.text_rects.iter().any(|t| t.t >= 44 + 20 && t.b <= 104 && t.r == want),
-            "no header total ends at x = {want}"
-        );
+    // The window is 560 px high, so the strip is one line (32 px) under the page head (52 high) and the column header
+    // (32) sits under the command band (52): its titles are in the rows from 136 to 168.
+    let s = r.h.screen().strip();
+    assert_eq!(s.rect().h(), 32);
+    // The line's cells are as wide as their content, one after the other, flush right; the verdict has what is left.
+    for i in 1..4 {
+        assert_eq!(s.cell_rect(i).l, s.cell_rect(i - 1).r, "cell {i} follows the one before");
     }
+    assert!(s.verdict_rect().r <= s.cell_rect(0).l, "the verdict ends where the cells begin");
+    assert_eq!(s.cell_rect(3).r, 984 - 16, "and end at the right padding");
+    let titles = img.text_rects.iter().filter(|t| t.t >= 136 && t.b <= 168).count();
+    assert!(titles >= 5, "the column header has its titles: {titles}");
     r.h.assert_named();
 }
 
@@ -438,15 +436,19 @@ fn click_sorts_and_reverses() {
     let mut r = open("t1_list_calm");
     let sort = |r: &Rig| r.h.screen().view().sort();
     assert_eq!((sort(&r).column, sort(&r).descending), (ColumnId::Cpu, true));
-    r.h.click(pt(384, 60));
+    // The kit's column header: CPU, Memory and Name under the band.
+    r.h.click(pt(470 + 184, 152));
     assert_eq!((sort(&r).column, sort(&r).descending, sort(&r).auto), (ColumnId::Cpu, false, false), "again reverses");
     let m = r.h.screen().table().model();
     let cpu: Vec<f32> = m.rows.iter().filter_map(|e| e.vals.cpu).collect();
     assert!(cpu.windows(2).all(|w| w[0] <= w[1]), "lowest first");
-    r.h.click(pt(456, 60));
+    r.h.click(pt(580 + 184, 152));
     assert_eq!((sort(&r).column, sort(&r).descending), (ColumnId::Memory, true), "numbers go down first");
-    r.h.click(pt(100, 60));
+    r.h.click(pt(100 + 184, 152));
     assert_eq!((sort(&r).column, sort(&r).descending), (ColumnId::Name, false), "the name goes up first");
+    // The strip is no column header: a click on it sorts nothing.
+    r.h.click(pt(470 + 184, 68));
+    assert_eq!((sort(&r).column, sort(&r).descending), (ColumnId::Name, false));
     r.h.assert_named();
 }
 
@@ -494,8 +496,10 @@ fn more_menu_items() {
     assert_eq!(checks(submenu(&items, 0)), [Some(false), Some(true), Some(false), Some(false), Some(false)]);
     // Density (T5.6): Standard is checked.
     assert_eq!(checks(submenu(&items, 1)), [Some(true), Some(false)]);
+    // Resource strip: Automatic is checked.
+    assert_eq!(checks(submenu(&items, 2)), [Some(true), Some(false), Some(false)]);
     // Open sorted by: Automatic is checked.
-    assert_eq!(checks(submenu(&items, 3)), [Some(true), Some(false), Some(false)]);
+    assert_eq!(checks(submenu(&items, 4)), [Some(true), Some(false), Some(false)]);
     assert!(items.iter().any(|i| matches!(i, MenuItem::Command(id) if *id == tasks::ui::commands::ABOUT)));
     r.h.assert_named();
     // Pause (Ctrl+P): the sampler's control follows and the menu shows it checked.

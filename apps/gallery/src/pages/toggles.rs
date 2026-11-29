@@ -11,9 +11,11 @@ use oled_ui::node::{Text, WidgetId};
 use oled_ui::screen::{Screen, Widget};
 use oled_ui::strings::UiLang;
 use oled_ui::theme::TypeRole;
+use oled_ui::widgets::icon_button::PreviewState;
 use oled_ui::widgets::{Checkbox, Segmented, Slider, TextLabel, Toggle};
+use oled_ui::Glyph;
 
-const SIZE: SizeL = SizeL { w: 480, h: 300 };
+const SIZE: SizeL = SizeL { w: 480, h: 450 };
 
 /// A widget and where it goes, logical px.
 struct Placed {
@@ -129,6 +131,32 @@ pub fn page(lang: UiLang) -> Option<Page> {
     let options = vec![s(lang, "Off", "No"), s(lang, "Auto", "Auto"), s(lang, "On", "Sì")];
     t.add(Segmented::new(next(), s(lang, "Mode", "Modo"), options.clone(), Some(1)), (248, 92, 216, 24));
     t.add(Segmented::new(next(), s(lang, "Mode, none", "Modo, nessuno"), options, None), (248, 266, 216, 24));
+    // The click style: chosen, hover, pressed, focus, with glyphs, unavailable.
+    let (h, r) = heading(next().0, s(lang, "Segmented, click style", "Segmentato, stile click"), 304);
+    t.add(h, r);
+    let views = vec![s(lang, "Groups", "Gruppi"), s(lang, "Tree", "Albero"), s(lang, "List", "Elenco")];
+    let glyphs = vec![Glyph::Folder, Glyph::Pin, Glyph::Gear];
+    type Look = Option<(usize, PreviewState)>;
+    let cases: [(Look, bool, bool); 6] = [
+        (None, false, true),
+        (Some((0, PreviewState::Hover)), false, true),
+        (Some((0, PreviewState::Pressed)), false, true),
+        (Some((0, PreviewState::Focus)), false, true),
+        (None, true, true),
+        (None, false, false),
+    ];
+    for (i, (look, with_glyphs, enabled)) in cases.into_iter().enumerate() {
+        let mut sg = Segmented::new(next(), s(lang, "View", "Vista"), views.clone(), Some(1));
+        sg.set_click_style(true);
+        sg.set_enabled(enabled);
+        if with_glyphs {
+            sg.set_glyphs(glyphs.clone());
+        }
+        sg.preview(look);
+        let (col, row) = (i as i32 % 2, i as i32 / 2);
+        let width = if with_glyphs { 232 } else { 216 };
+        t.add(sg, (16 + 232 * col, 330 + 40 * row, width, 32));
+    }
     Some(Page { name: "toggles", size: SIZE, states: 1, screen: Box::new(t) })
 }
 

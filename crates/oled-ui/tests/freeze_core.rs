@@ -88,7 +88,7 @@ fn core_types_are_usable() {
     assert_eq!(id.slot(), 3);
     assert_eq!(Chord::parse("Ctrl+Shift+Tab"), Some(Chord::new(Mods::CTRL | Mods::SHIFT, Key::TAB)));
     assert_eq!(Tokens::oled().color.fg_primary, Ink::white(230));
-    for (dpi, want) in [(96, 2), (120, 2), (144, 2), (192, 3)] {
+    for (dpi, want) in [(96, 2), (120, 3), (144, 3), (192, 4)] {
         assert_eq!(Scale { dpi }.ring(), tokens::rim_focus_px(dpi));
         assert_eq!(Scale { dpi }.ring(), want, "{dpi} DPI");
     }
@@ -96,7 +96,7 @@ fn core_types_are_usable() {
     assert_eq!((r.rect, r.radius, r.width), (RectP { l: 6, t: 1, r: 40, b: 35 }, 11, 2));
     let plate = RectP { l: 20, t: 10, r: 72, b: 62 };
     let r = focus_ring(plate, 14, Scale { dpi: 192 });
-    assert_eq!((r.rect, r.radius, r.width), (plate.inset(-7, -7), 21, 3));
+    assert_eq!((r.rect, r.radius, r.width), (plate.inset(-8, -8), 22, 4));
     assert_eq!(UiLang::EN.kit(k::KIT_CLOSE), "Close");
     assert_eq!(UiLang::IT.kit(k::KIT_CLOSE), "Chiudi");
     let p = UiLang { italian: false, pseudo: true }.kit(k::KIT_CLOSE);
@@ -161,6 +161,8 @@ fn signatures_are_frozen() {
         TypeRole::Section,
         TypeRole::Title,
         TypeRole::Display,
+        TypeRole::Figure,
+        TypeRole::Subtitle,
     ];
     let _f: fn(&ThemeFile) -> ThemeSpec = |f| ThemeSpec::from(f);
     let _f: fn() -> ThemeSpec = ThemeSpec::oled;
@@ -538,7 +540,12 @@ fn signatures_are_frozen() {
         header: false,
         icon_x: 32,
         merge_runs: false,
+        row_look: oled_ui::model::TableLook::Classic,
+        header_look: oled_ui::model::TableLook::A,
+        icon_reserved: false,
+        section_extra: 0,
     };
+    let _c = [TableStyle::FILES_LIST, TableStyle::TASKS_LIST];
     let _e = [ScrollTo::Nearest, ScrollTo::Center, ScrollTo::Top];
     // ---- widgets::text_field, the K0.1a part (2.9)
     let _e = [FieldKind::Search, FieldKind::Plain, FieldKind::Path, FieldKind::Rename { stem_end: 0 }];

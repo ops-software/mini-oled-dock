@@ -1,19 +1,22 @@
-//! The More menu: refresh speed, Paused, density, Always on top, Open sorted by, Open Windows Task Manager, Keyboard
-//! shortcuts, About and the cost of Tasks itself. Filled by TA-T1a (T1.4); density by TA-T5b (T5.6).
+//! The Settings menu, opened upward from the left bar's foot (F10, Alt+M): refresh speed, density, the resource strip,
+//! Always on top, Open sorted by, the accent colour, Keyboard shortcuts, About, Open Windows Task Manager and the cost of
+//! Tasks itself.
 
 use std::borrow::Cow;
 
+use oled_sys::docklink::SettingsPage;
 use oled_sysmon::fmt::{self, Cell};
 use oled_ui::node::Text;
 use oled_ui::{Anchor, CommandId, CommandTable, EventCx, MenuItem, UiLang};
 
 use super::commands::{
-    ABOUT, ALWAYS_ON_TOP, DENSITY_COMPACT, DENSITY_STANDARD, OPEN_SORTED_AUTO, OPEN_SORTED_CPU, OPEN_SORTED_MEMORY,
-    OPEN_WINDOWS_TM, REFRESH_FIVE, REFRESH_HALF, REFRESH_ONE, REFRESH_PAUSED, REFRESH_TWO,
+    ABOUT, ACCENT_COLOUR, ALWAYS_ON_TOP, DENSITY_COMPACT, DENSITY_STANDARD, KEYS, OPEN_SORTED_AUTO, OPEN_SORTED_CPU,
+    OPEN_SORTED_MEMORY, OPEN_WINDOWS_TM, REFRESH_FIVE, REFRESH_HALF, REFRESH_ONE, REFRESH_PAUSED, REFRESH_TWO,
+    STRIP_AUTO, STRIP_LINE, STRIP_OFF,
 };
 use super::screen::TasksScreen;
 use super::view::CostMark;
-use crate::app::options::{Density, OpenSort, TasksOptions};
+use crate::app::options::{Density, OpenSort, StripMode, TasksOptions};
 use crate::app::sampling::{self, Status};
 use crate::engine::cadence::Refresh;
 use crate::strings::{self, k, t};
@@ -28,10 +31,12 @@ fn chord_of(cmds: &CommandTable, id: CommandId, lang: UiLang) -> Option<Text> {
     cmds.get(id).and_then(|c| c.chord).map(|ch| Cow::Owned(ch.label(lang)))
 }
 
-/// The menu: the items of the beta in the order of the plan, the cost line last.
-pub fn items(lang: UiLang, o: &TasksOptions, cmds: &CommandTable, cost: String) -> Vec<MenuItem> {
+/// The menu: the items in the order of the spec, the cost line last. `dock` is whether a dock runs (the accent colour
+/// item opens its Settings).
+pub fn items(lang: UiLang, o: &TasksOptions, cmds: &CommandTable, cost: String, dock: bool) -> Vec<MenuItem> {
     let refresh = |id, key, r: Refresh| custom(id, t(lang, key), Some(o.refresh == r), None, None);
     let sorted = |id, label: Text, p: OpenSort| custom(id, label, Some(o.open_sorted_by == p), None, None);
+    let strip = |id, key, m: StripMode| custom(id, t(lang, key), Some(o.resource_strip == m), None, None);
     vec![
         MenuItem::Submenu {
             label: t(lang, k::TASKS_MORE_REFRESH),
@@ -71,6 +76,15 @@ pub fn items(lang: UiLang, o: &TasksOptions, cmds: &CommandTable, cost: String) 
                 ),
             ],
         },
+        MenuItem::Submenu {
+            label: t(lang, k::TASKS_SETTINGS_STRIP),
+            glyph: None,
+            items: vec![
+                strip(STRIP_AUTO, k::TASKS_SETTINGS_STRIP_AUTO, StripMode::Auto),
+                strip(STRIP_LINE, k::TASKS_SETTINGS_STRIP_LINE, StripMode::Line),
+                strip(STRIP_OFF, k::TASKS_SETTINGS_STRIP_OFF, StripMode::Off),
+            ],
+        },
         custom(ALWAYS_ON_TOP, t(lang, k::TASKS_MORE_ON_TOP), Some(o.always_on_top), None, None),
         MenuItem::Submenu {
             label: t(lang, k::TASKS_MORE_SORTED_BY),
@@ -82,6 +96,20 @@ pub fn items(lang: UiLang, o: &TasksOptions, cmds: &CommandTable, cost: String) 
             ],
         },
         MenuItem::Separator,
+        MenuItem::Custom {
+            id: ACCENT_COLOUR,
+            label: t(lang, k::TASKS_SETTINGS_ACCENT),
+            glyph: None,
+            chord: None,
+            enabled: dock,
+            checked: None,
+            // The reason it is off stands under the label.
+            note: (!dock).then(|| t(lang, k::TASKS_SETTINGS_ACCENT_OFF)),
+            danger: false,
+        },
+        MenuItem::Separator,
+        MenuItem::Command(KEYS),
+        MenuItem::Command(ABOUT),
         custom(
             OPEN_WINDOWS_TM,
             t(lang, k::TASKS_MORE_WINDOWS_TM),
@@ -90,17 +118,16 @@ pub fn items(lang: UiLang, o: &TasksOptions, cmds: &CommandTable, cost: String) 
             Some(t(lang, k::TASKS_MORE_WINDOWS_TM_DESC)),
         ),
         MenuItem::Separator,
-        MenuItem::Command(ABOUT),
         MenuItem::Header(cost.into()),
     ]
 }
 
-/// Opens the menu under the More button. The cost line is measured now (there is no timer).
+/// Opens the menu above the Settings entry. The cost line is measured now (there is no timer) and so is the dock.
 pub fn open(s: &mut TasksScreen, cx: &mut EventCx) {
     let cost = cost_line(s, cx.lang());
     let options = s.deps.options.get();
-    let items = items(cx.lang(), &options, &s.cmds, cost);
-    cx.open_menu(items, Anchor::Below(s.chrome.more_rect()));
+    let items = items(cx.lang(), &options, &s.cmds, cost, s.deps.dock.running());
+    cx.open_menu(items, Anchor::Above(s.chrome.settings_rect()));
     super::order::note_menu_open(&mut s.p.order);
 }
 
@@ -205,7 +232,7 @@ pub fn open_taskmgr(s: &TasksScreen) {
 
 /// Changes an option and writes the file; when the file refuses (a read-only folder, no file at all in a scene) the
 /// choice still holds for the session.
-fn set_option(s: &TasksScreen, f: impl Fn(&mut TasksOptions)) {
+pub(crate) fn set_option(s: &TasksScreen, f: impl Fn(&mut TasksOptions)) {
     if s.deps.options.modify(&f).is_err() {
         oled_sys::log!("tasks: an option was not saved");
         let mut c = (*s.deps.options.get()).clone();
@@ -230,6 +257,14 @@ pub fn set_refresh(s: &mut TasksScreen, cx: &mut EventCx, r: Refresh) {
 pub fn on_command(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId) {
     match id {
         OPEN_WINDOWS_TM => open_taskmgr(s),
+        ACCENT_COLOUR => {
+            if !s.deps.dock.open_settings(SettingsPage::Appearance) {
+                oled_sys::log!("tasks: the dock did not open its Settings");
+            }
+        }
+        STRIP_AUTO => set_option(s, |o| o.resource_strip = StripMode::Auto),
+        STRIP_LINE => set_option(s, |o| o.resource_strip = StripMode::Line),
+        STRIP_OFF => set_option(s, |o| o.resource_strip = StripMode::Off),
         REFRESH_HALF => set_refresh(s, cx, Refresh::Half),
         REFRESH_ONE => set_refresh(s, cx, Refresh::One),
         REFRESH_TWO => set_refresh(s, cx, Refresh::Two),
