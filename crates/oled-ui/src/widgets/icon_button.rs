@@ -144,6 +144,10 @@ impl Widget for IconButton {
 
     fn paint(&self, cx: &mut PaintCx) {
         let r = self.plate;
+        // A button not laid out (its screen hides it) paints nothing: its glyph would sit on the window's corner.
+        if r.is_empty() {
+            return;
+        }
         let id = self.node_id();
         let radius = cx.px(if self.size == IconSize::Small { cx.tokens().radius.xs } else { cx.tokens().radius.s });
         let icon = cx.px(cx.tokens().size.icon_s);

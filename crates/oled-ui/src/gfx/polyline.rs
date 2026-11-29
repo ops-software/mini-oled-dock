@@ -31,25 +31,44 @@ pub(crate) fn pieces(points: &[(f32, f32)], dash: Option<(f32, f32)>) -> Vec<Pie
                     out.push(Piece { a: w[0], b: w[1], round_a: true, round_b: true });
                 }
             }
-            (run, Some((on, off))) => dashes(run, on, off, &mut out),
+            (run, Some((on, off))) => {
+                dashes(run, on, off, &mut out);
+            }
         }
     }
     out
 }
 
-/// The dashes of one run.
-fn dashes(run: &[(f32, f32)], on: f32, off: f32, out: &mut Vec<Piece>) {
-    if on <= 0.0 {
-        return;
-    }
-    if off <= 0.0 {
-        for w in run.windows(2) {
+/// A dash pattern shorter than this (canvas px) cannot be seen as one: the run is drawn whole.
+const MIN_PERIOD: f32 = 0.5;
+/// The most steps one run's dashes take (a step is a dash or a gap); past it the rest of the run is drawn whole. Far
+/// above what a chart takes (two steps per period of its length), it bounds the time and the memory of any input.
+const MAX_DASH_STEPS: usize = 1 << 17;
+
+/// The dashes of one run; returns the steps taken (a dash or a gap each).
+fn dashes(run: &[(f32, f32)], on: f32, off: f32, out: &mut Vec<Piece>) -> usize {
+    let whole = |from: usize, out: &mut Vec<Piece>| {
+        for w in run[from..].windows(2) {
             out.push(Piece { a: w[0], b: w[1], round_a: true, round_b: true });
         }
-        return;
+    };
+    if on <= 0.0 {
+        return 0;
+    }
+    if off <= 0.0 {
+        whole(0, out);
+        return 0;
     }
     let period = on + off;
-    let (mut s, mut open) = (0.0f32, false);
+    if period.is_nan() {
+        return 0;
+    }
+    if period < MIN_PERIOD {
+        whole(0, out);
+        return 0;
+    }
+    let (mut s, mut open, mut steps) = (0.0f32, false, 0usize);
+    let mut last_st = f32::NAN;
     for (i, w) in run.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
         let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
@@ -60,10 +79,30 @@ fn dashes(run: &[(f32, f32)], on: f32, off: f32, out: &mut Vec<Piece>) {
         let last = i + 2 == run.len();
         let mut t = 0.0f32;
         while t < len - 1e-4 {
-            let phase = (s + t) % period;
+            steps += 1;
+            if steps > MAX_DASH_STEPS {
+                out.push(Piece { a: at(t), b, round_a: true, round_b: true });
+                whole(i + 1, out);
+                return steps;
+            }
+            // f32 rounding can leave the phase just under a boundary of the pattern, where the step to it would not
+            // move t, or where s + t stays the same float step after step while t creeps on: the boundary is taken as
+            // crossed, so every step moves on by a dash or a gap.
+            let st = s + t;
+            let stuck = st == last_st;
+            last_st = st;
+            let mut phase = st % period;
+            if phase >= on && (t + (period - phase) <= t || stuck) {
+                phase = 0.0;
+            }
             if phase < on {
                 let left = on - phase;
                 let take = left.min(len - t);
+                if t + take <= t || (stuck && left < on) {
+                    open = false;
+                    t = forward(t, off.min(len - t));
+                    continue;
+                }
                 let ends_here = t + take >= len - 1e-4;
                 let goes_on = left > take + 1e-4 && !last;
                 out.push(Piece { a: at(t), b: at(t + take), round_a: t == 0.0 && open, round_b: ends_here && goes_on });
@@ -71,17 +110,43 @@ fn dashes(run: &[(f32, f32)], on: f32, off: f32, out: &mut Vec<Piece>) {
                 t += take;
             } else {
                 open = false;
-                t += (period - phase).min(len - t);
+                t = forward(t, (period - phase).min(len - t));
             }
         }
         s += len;
+    }
+    steps
+}
+
+/// `t` (finite, not negative) moved by `d`, and at least to the next float up.
+fn forward(t: f32, d: f32) -> f32 {
+    let next = t + d;
+    if next > t {
+        next
+    } else {
+        f32::from_bits(t.to_bits() + 1)
     }
 }
 
 impl Canvas<'_> {
     /// The stroke of `points` (canvas px) `width` px wide in `ink`, premultiplied source-over, inside the buffer and the
     /// clip. `dash` is (dash, gap) in canvas px along the line.
+    #[cfg(test)]
     pub(crate) fn polyline(&mut self, points: &[(f32, f32)], width: f32, ink: Ink, dash: Option<(f32, f32)>) {
+        self.polyline_from(points, width, ink, dash, (0, 0));
+    }
+
+    /// polyline() of `points` given where the canvas's pixel (0, 0) sits at `off` (a band of a window): each pixel's
+    /// coverage is worked out at its own place there, so a stroke painted in bands that start at any row gives the same
+    /// pixels as in one piece.
+    pub(crate) fn polyline_from(
+        &mut self,
+        points: &[(f32, f32)],
+        width: f32,
+        ink: Ink,
+        dash: Option<(f32, f32)>,
+        off: (i32, i32),
+    ) {
         if ink.a == 0 || width.is_nan() || width <= 0.0 {
             return;
         }
@@ -94,6 +159,7 @@ impl Canvas<'_> {
         if let Some(c) = self.clip {
             (cl, ct, cr, cb) = (cl.max(c.left), ct.max(c.top), cr.min(c.right), cb.min(c.bottom));
         }
+        let (cl, ct, cr, cb) = (cl + off.0, ct + off.1, cr + off.0, cb + off.1);
         let reach = hw + 1.0;
         let bounds = |p: &Piece| {
             (
@@ -143,7 +209,7 @@ impl Canvas<'_> {
                 if c > 0 {
                     let a = div255(ink.a * c);
                     if a > 0 {
-                        self.blend(x, y, argb(a, ink.rgb.0, ink.rgb.1, ink.rgb.2));
+                        self.blend(x - off.0, y - off.1, argb(a, ink.rgb.0, ink.rgb.1, ink.rgb.2));
                     }
                 }
             }
@@ -161,9 +227,8 @@ impl PaintCx<'_> {
         }
         let k = self.scale().scale();
         self.sync_clip();
-        let (ox, oy) = (self.origin.x as f32, self.origin.y as f32);
-        let local: Vec<(f32, f32)> = points.iter().map(|p| (p.0 - ox, p.1 - oy)).collect();
-        self.canvas.polyline(&local, width_logical * k, ink, dash.map(|(d, g)| (d * k, g * k)));
+        let off = (self.origin.x, self.origin.y);
+        self.canvas.polyline_from(points, width_logical * k, ink, dash.map(|(d, g)| (d * k, g * k)), off);
     }
 }
 
@@ -174,6 +239,112 @@ mod tests {
 
     const W: i32 = 80;
     const H: i32 = 40;
+
+    /// A chart's series in canvas px at scale `k`: 60 points across 560 logical px from a place the seed picks, values
+    /// from a fixed generator, as a line chart lays them out in a window.
+    fn chart_series(seed: u64, k: f32) -> Vec<(f32, f32)> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let (x0, y0) = ((37 + (seed * 17) % 400) as f32 * k, (90 + seed % 50) as f32 * k);
+        (0..60).map(|i| (x0 + 560.0 * k * i as f32 / 59.0, y0 + 160.0 * k * next())).collect()
+    }
+
+    fn length(run: &[(f32, f32)]) -> f32 {
+        run.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum()
+    }
+
+    /// The dashed series of a chart at every display scale from 96 to 300 dpi: the dashes always end, within four steps
+    /// per period of the line's length and four per segment (f32 rounding can add a sliver of a dash and a gap to a
+    /// period; 1.9.0 never ended on some of these).
+    #[test]
+    fn a_dash_always_ends_at_any_scale() {
+        for dpi in 96..=300u32 {
+            let k = dpi as f32 / 96.0;
+            let (on, off) = (4.0 * k, 3.0 * k);
+            for seed in 0..30 {
+                let run = chart_series(seed, k);
+                let mut out = Vec::new();
+                let steps = dashes(&run, on, off, &mut out);
+                let bound = 4 * (length(&run) / (on + off)).ceil() as usize + 4 * run.len() + 16;
+                assert!(steps <= bound, "{dpi} dpi, seed {seed}: {steps} steps, more than {bound}");
+                assert!(out.len() <= steps + run.len(), "{dpi} dpi, seed {seed}: {} pieces", out.len());
+            }
+        }
+    }
+
+    /// The dash loop as 1.9.0 had it, with a guard for the inputs where it never ended.
+    fn dashes_before(run: &[(f32, f32)], on: f32, off: f32) -> Option<Vec<Piece>> {
+        let mut out = Vec::new();
+        let period = on + off;
+        let (mut s, mut open, mut steps) = (0.0f32, false, 0usize);
+        for (i, w) in run.windows(2).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+            if len <= 0.0 {
+                continue;
+            }
+            let at = |t: f32| (a.0 + (b.0 - a.0) * t / len, a.1 + (b.1 - a.1) * t / len);
+            let last = i + 2 == run.len();
+            let mut t = 0.0f32;
+            while t < len - 1e-4 {
+                steps += 1;
+                if steps > 1_000_000 {
+                    return None;
+                }
+                let phase = (s + t) % period;
+                if phase < on {
+                    let left = on - phase;
+                    let take = left.min(len - t);
+                    let ends_here = t + take >= len - 1e-4;
+                    let goes_on = left > take + 1e-4 && !last;
+                    out.push(Piece {
+                        a: at(t),
+                        b: at(t + take),
+                        round_a: t == 0.0 && open,
+                        round_b: ends_here && goes_on,
+                    });
+                    open = ends_here && goes_on;
+                    t += take;
+                } else {
+                    open = false;
+                    t += (period - phase).min(len - t);
+                }
+            }
+            s += len;
+        }
+        Some(out)
+    }
+
+    /// At the standard scales the dashes are cut exactly as before, piece for piece: no picture moves.
+    #[test]
+    fn a_dash_at_a_standard_scale_is_cut_as_before() {
+        for k in [1.0f32, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
+            let (on, off) = (4.0 * k, 3.0 * k);
+            for seed in 0..200 {
+                let run = chart_series(seed, k);
+                let before = dashes_before(&run, on, off).expect("1.9.0 ended at a standard scale");
+                assert_eq!(pieces(&run, Some((on, off))), before, "scale {k}, seed {seed}");
+            }
+        }
+    }
+
+    /// A pattern too short to see, or far too many dashes for one line, ends at once: the line is drawn whole.
+    #[test]
+    fn a_dash_never_takes_more_than_its_bound() {
+        let run = [(0.0f32, 0.0f32), (1.0e6, 0.0)];
+        let mut out = Vec::new();
+        assert_eq!(dashes(&run, 0.1, 0.1, &mut out), 0);
+        assert_eq!(out.len(), 1, "a pattern under half a pixel: the line whole");
+        out.clear();
+        assert!(dashes(&run, 1.0, 1.0, &mut out) <= MAX_DASH_STEPS + 1);
+        assert!(out.len() <= MAX_DASH_STEPS + 1);
+        assert_eq!(out.last().map(|p| p.b), Some((1.0e6, 0.0)), "the rest is drawn whole to the end");
+    }
 
     fn draw(points: &[(f32, f32)], width: f32, ink: Ink, dash: Option<(f32, f32)>, clip: Option<RECT>) -> Vec<u32> {
         let mut buf = vec![0u32; (W * H) as usize];

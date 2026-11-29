@@ -76,6 +76,8 @@ pub struct Matcher {
     /// The empty state: its two lines' rects and the button, while the list is empty under a query.
     empty: Option<(RectP, RectP)>,
     clear_button: Option<Button>,
+    /// The query the empty state was last told: a new one repaints its first line.
+    said: String,
 }
 
 impl Matcher {
@@ -320,6 +322,18 @@ pub fn layout_empty(m: &mut Matcher, cx: &mut LayoutCx, viewport: RectP, shown: 
         let w = b.preferred(cx).w;
         let l = slot.l + (slot.w() - w) / 2;
         b.layout(cx, RectP { l, r: l + w, ..slot });
+    }
+}
+
+/// The empty state's first line says the query: a query that changed while the list stays empty repaints it (the rows
+/// and the count may be the same, so nothing else does).
+pub fn sync_empty(m: &mut Matcher, cx: &mut EventCx) {
+    if m.said == m.query {
+        return;
+    }
+    m.said.clone_from(&m.query);
+    if let Some((first, _)) = m.empty {
+        cx.damage(first);
     }
 }
 

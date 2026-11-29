@@ -4,7 +4,7 @@ Tree
   TreeItem "Performance" [focusable] level 1
   TreeItem "Details" [focusable] level 1
   TreeItem "Settings" [focusable] level 1
-SearchInput "Search processes" [focusable] "orb"
+SearchInput "Search processes" [focusable] "orbi"
   Button "Clear"
 Button "View: Grouped" [focusable, expandable]
 Button "Run new task" [focusable]

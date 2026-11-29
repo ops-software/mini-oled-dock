@@ -68,7 +68,7 @@ const MUTATION_ALLOWED: [&str; 5] = [
 /// The files that may also open a file handle with CreateFileW: the change watcher, icons.bin's reader, the pipe, the
 /// hand-off's folder pin, the shell host's pinned icon sources (read only; its tests hold a writer's handle) and the ops
 /// host's look at an item before an operation (its real path and whether the user's rights allow the operation; the
-/// handle is closed unused).
+/// handle is closed unused) or after a copy or a move (which item a path names; read attributes only).
 const CREATE_FILE_ALLOWED: [&str; 7] = [
     "src/watch/iocp.rs",
     "src/decor/iconsbin.rs",

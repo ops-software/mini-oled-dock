@@ -566,6 +566,7 @@ pub fn refusal_text_with(r: &Refusal, detail: &str, replaced: u32, lang: UiLang,
         }
     };
     match r {
+        Refusal::Replaced if replaced == 1 => t(k::FILES_OPS_UNDO_REPLACED_ONE, lang),
         Refusal::Replaced => tf(k::FILES_OPS_UNDO_REPLACED, lang, &[("n", &fmt.count(u64::from(replaced)))]),
         Refusal::Changed => tf(k::FILES_OPS_UNDO_CHANGED, lang, &[("name", detail)]),
         Refusal::NotEmpty => tf(k::FILES_OPS_UNDO_NOT_EMPTY, lang, &[("name", detail)]),
@@ -1467,6 +1468,7 @@ pub fn chip_layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) -> RectP {
     // The bar takes the status line while open: no chip over its buttons.
     let text =
         if s.bar.is_open() { None } else { chip_text(&s.shared.ops.borrow(), undo_top, cx.now_ms(), cx.lang(), &fmt) };
+    let notice = status::notice_room(s, cx);
     let fl = &mut s.flyout;
     fl.status = r;
     if fl.line_on {
@@ -1483,7 +1485,19 @@ pub fn chip_layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) -> RectP {
     let undo_w = text.undo.as_ref().map_or(0, |u| width(cx, &format!("{SEP_DOT}{u}"), role));
     let h = cx.px(cx.tokens().size.chip_h).min(r.h());
     let w = (pad * 2 + main_w + fail_w + undo_w).min(r.w());
-    let x = r.l + (r.w() - w) / 2;
+    let mut x = r.l + (r.w() - w) / 2;
+    // A notice on show is read whole: the chip moves right of it, or waits for the notice's hold to end when the line
+    // has no room for both. A chip that asks for an answer in a Windows dialog stays where it is.
+    if let (Some(room), None) = (notice, text.attention) {
+        let clear = r.l + room + cx.px(CHIP_BACK);
+        if x < clear {
+            if clear + w + cx.px(CHIP_BACK) > r.r - status::inset(cx) {
+                fl.chip = ChipLayout::default();
+                return r;
+            }
+            x = clear;
+        }
+    }
     let y = r.t + (r.h() - h) / 2;
     let rect = RectP::wh(x, y, w, h);
     let text_r = RectP { l: x + pad, r: (x + pad + main_w).min(rect.r), ..rect };

@@ -10,10 +10,11 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
+use oled_shellmodel::identity::key_from_exe_path;
 use oled_sys::i18n::S;
 use oled_sysmon::ProcKey;
 use oled_ui::model::{Align, ColId, Column, ListModel, RowKey, ScrollTo, Selection, SortDir};
-use oled_ui::tokens::{RES_CPU, RES_MEM};
+use oled_ui::tokens::{COL_MIN_W, RES_CPU, RES_MEM};
 use oled_ui::{Anchor, CommandId, EventCx, Ink, MenuItem, RectP, UiLang};
 
 use super::band::{self, Level};
@@ -32,6 +33,7 @@ use crate::app::options::ColumnPref;
 use crate::app::procinfo::{Facts, Job, Known, ProcInfo, ProcInfoBook};
 use crate::app::resolver::NameBook;
 use crate::model::classify::ImagePath;
+use crate::model::group::IdentityId;
 use crate::model::view::{ColumnId, Page, ViewMode};
 use crate::strings::{k, t};
 
@@ -143,6 +145,58 @@ pub fn columns(lang: UiLang, prefs: &[ColumnPref]) -> Vec<Column> {
         }
     }
     out
+}
+
+/// Narrows the columns so that they fit `total` logical px: the others toward their minimum, then the name toward the
+/// least it may have, then every column to the kit's floor. Widens the name's minimum back when there is room. True when
+/// a column changed. The table has no horizontal scroll, so a column that does not fit would be cut at the edge.
+pub fn fit_columns(cols: &mut [Column], total: i32) -> bool {
+    let before: Vec<(i32, i32)> = cols.iter().map(|c| (c.width, c.min)).collect();
+    let floor = |c: &Column| c.min.max(COL_MIN_W);
+    let name_min = SPECS[0].min;
+    if let Some(f) = cols.iter_mut().find(|c| c.visible && c.flex) {
+        f.min = name_min;
+    }
+    // The widest columns give first: every column is cut to one level, as low as the room asks (never under its own
+    // minimum), so the figures keep the width they need while a command line or a path narrows.
+    let budget = total - name_min;
+    let at = |cols: &[Column], level: i32| -> i32 {
+        cols.iter().filter(|c| c.visible && !c.flex).map(|c| c.width.min(level).max(floor(c))).sum()
+    };
+    let widest = cols.iter().filter(|c| c.visible && !c.flex).map(|c| c.width).max().unwrap_or(0);
+    let (mut lo, mut hi) = (0, widest);
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if at(cols, mid) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    for c in cols.iter_mut().filter(|c| c.visible && !c.flex) {
+        c.width = c.width.min(lo).max(c.min.max(COL_MIN_W));
+    }
+    // Every column is at its floor and still too wide: the name gives what is left of its own minimum.
+    let over = at(cols, widest) + name_min - total;
+    if over > 0 {
+        if let Some(f) = cols.iter_mut().find(|c| c.visible && c.flex) {
+            f.min = (f.min - over).max(COL_MIN_W);
+        }
+    }
+    before != cols.iter().map(|c| (c.width, c.min)).collect::<Vec<_>>()
+}
+
+/// Fits the shown columns to the width the list has now (a column just added, a window made narrower).
+pub fn refit(s: &mut TasksScreen, cx: &mut EventCx) {
+    let total = cx.scale().logical(s.table.viewport().w());
+    if s.chrome.page() != Page::Details || total <= 0 {
+        return;
+    }
+    let mut cols = s.table.columns().to_vec();
+    if fit_columns(&mut cols, total) {
+        s.table.set_columns(cx, cols);
+        cx.relayout();
+    }
 }
 
 /// The saved form of the table's columns.
@@ -328,6 +382,22 @@ fn sort_by_extra(rows: &mut [RowEntry], extras: &HashMap<RowKey, Extra>, c: Colu
     }
 }
 
+/// The name of the app a process shows a window for, as its group is named on Processes; None for a process with no
+/// window or an app the resolver has not named yet.
+fn app_name(v: &View, names: &NameBook, pk: ProcKey) -> Option<String> {
+    let frame = v.frame();
+    let w = frame.windows.iter().find(|w| w.owner == pk)?;
+    let key = match names.identity(w.hwnd, w.owner.pid) {
+        Some(i) => i.key.clone(),
+        None => match frame.paths.get(pk) {
+            Some(ImagePath::Path(p)) => key_from_exe_path(p),
+            _ => return None,
+        },
+    };
+    let id = IdentityId(v.intern(&key));
+    names.name_of_identity(id, &key).map(str::to_string)
+}
+
 /// The rows of the page: every process of the newest frame, flat, with the name of its program and no tail, in the
 /// order of the sort.
 pub fn build(v: &View, names: &NameBook, book: &ProcInfoBook, rows: &mut Vec<RowEntry>) {
@@ -338,6 +408,9 @@ pub fn build(v: &View, names: &NameBook, book: &ProcInfoBook, rows: &mut Vec<Row
         let e = v.proc_entry(p);
         let mut decor = list::named_decor(v, names, i, p, &hung);
         decor.tail.clear();
+        if let Some(app) = app_name(v, names, p.key) {
+            decor.head = app;
+        }
         v.set_decor(e.key, decor);
         rows.push(e);
     }
@@ -563,6 +636,10 @@ pub fn toggle_column(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId) {
         return;
     }
     c.visible = !c.visible;
+    let total = cx.scale().logical(s.table.viewport().w());
+    if total > 0 {
+        fit_columns(&mut cols, total);
+    }
     s.table.set_columns(cx, cols);
     cx.relayout();
     save_columns(s);
@@ -593,6 +670,30 @@ mod tests {
 
     fn ids(cols: &[Column]) -> Vec<&'static str> {
         cols.iter().filter_map(|c| spec_of_col(c.id)).map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn the_columns_fit_a_width_and_the_widest_give_first() {
+        let mut cols = columns(UiLang::EN, &[]);
+        for c in cols.iter_mut().filter(|c| matches!(c.id, COL_PRIORITY | COL_COMMAND_LINE | COL_PATH)) {
+            c.visible = true;
+        }
+        let width_of = |cols: &[Column], id| cols.iter().find(|c| c.id == id).map_or(0, |c| c.width);
+        let total_of = |cols: &[Column]| -> i32 {
+            cols.iter().filter(|c| c.visible).map(|c| if c.flex { c.min } else { c.width.max(c.min) }).sum()
+        };
+        assert!(total_of(&cols) > 1000);
+        let (cpu, pid) = (width_of(&cols, COL_CPU), width_of(&cols, COL_PID));
+        assert!(fit_columns(&mut cols, 1000));
+        assert!(total_of(&cols) <= 1000, "{}", total_of(&cols));
+        assert_eq!((width_of(&cols, COL_CPU), width_of(&cols, COL_PID)), (cpu, pid), "the figures keep their width");
+        assert!(width_of(&cols, COL_PATH) < 280 && width_of(&cols, COL_COMMAND_LINE) < 320);
+        // Room again: nothing changes, and the name has its minimum back.
+        assert!(!fit_columns(&mut cols, 2000));
+        // Hopelessly narrow: every column at its floor, the name below its own minimum, nothing drawn past the edge.
+        assert!(fit_columns(&mut cols, 520));
+        let at_floor = cols.iter().filter(|c| c.visible && !c.flex).all(|c| c.width <= c.min.max(COL_MIN_W));
+        assert!(total_of(&cols) <= 520 || at_floor);
     }
 
     #[test]

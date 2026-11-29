@@ -8,6 +8,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use super::window::WinHost;
 #[cfg(feature = "a11y")]
 use crate::a11y::bridge;
+#[cfg(feature = "a11y")]
+use crate::event::A11yAction;
 use crate::node::NodeId;
 
 /// After creation: the window's adapter, lazy until a client asks.
@@ -57,6 +59,64 @@ pub(crate) fn on_getobject(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opti
 pub(crate) fn on_getobject(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let _ = (hwnd, msg, wp, lp);
     None
+}
+
+/// A menu or list popup was made (host::menu::create): its provider, lazy until a client asks.
+pub(crate) fn popup_created(hwnd: HWND) {
+    #[cfg(feature = "a11y")]
+    bridge::attach_popup(hwnd);
+    #[cfg(not(feature = "a11y"))]
+    let _ = hwnd;
+}
+
+/// After the owner's popups changed (host::menu::apply, before they are presented): each popup's tree, and the owner
+/// gives the focus up to the open menu.
+pub(crate) fn after_menus(host: &mut WinHost) {
+    #[cfg(feature = "a11y")]
+    bridge::after_menus(host);
+    #[cfg(not(feature = "a11y"))]
+    let _ = host;
+}
+
+/// A popup was shown: a client hears that a menu opened.
+pub(crate) fn popup_shown(hwnd: HWND) {
+    #[cfg(feature = "a11y")]
+    bridge::popup_shown(hwnd);
+    #[cfg(not(feature = "a11y"))]
+    let _ = hwnd;
+}
+
+/// A popup is about to be destroyed: a client hears that the menu closed.
+pub(crate) fn popup_closing(hwnd: HWND) {
+    #[cfg(feature = "a11y")]
+    bridge::popup_closing(hwnd);
+    #[cfg(not(feature = "a11y"))]
+    let _ = hwnd;
+}
+
+/// WM_GETOBJECT on a popup: the client's root provider, or None (DefWindowProcW). The popups handle the messages of
+/// their provider with the feature only.
+#[cfg(feature = "a11y")]
+pub(crate) fn popup_getobject(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    bridge::on_getobject(hwnd, wp, lp)
+}
+
+/// WM_OLED_A11Y on a popup: the requests its client queued, oldest first.
+#[cfg(feature = "a11y")]
+pub(crate) fn popup_requests(hwnd: HWND) -> Vec<(NodeId, A11yAction)> {
+    bridge::popup_requests(hwnd)
+}
+
+/// The owner could not take the requests now: they wait, and the next request wakes the popup again.
+#[cfg(feature = "a11y")]
+pub(crate) fn popup_requests_wait(hwnd: HWND) {
+    bridge::popup_requests_wait(hwnd);
+}
+
+/// WM_DESTROY of a popup: its provider goes with it.
+#[cfg(feature = "a11y")]
+pub(crate) fn popup_destroyed(hwnd: HWND) {
+    bridge::popup_destroyed(hwnd);
 }
 
 /// WM_OLED_A11Y: a client's action requests, marshalled to the UI thread, become Event::A11y.

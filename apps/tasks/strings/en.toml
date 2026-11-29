@@ -75,7 +75,7 @@
 "tasks.view.grouped" = "Grouped"
 "tasks.view.tree" = "Tree"
 "tasks.view.list" = "List"
-"tasks.search.placeholder" = "Search by name, publisher or PID"
+"tasks.search.placeholder" = "Search processes"
 "tasks.search.label" = "Search processes"
 "tasks.search.icon_tip" = "Search"
 "tasks.search.count" = "{n} of {total}"

@@ -262,6 +262,12 @@ impl PaintCx<'_> {
         !self.clip.intersect(r).is_empty()
     }
 
+    /// True when `plate` or the focus ring outside it meets the clip: a painter that culls a plate drawing an outset
+    /// ring culls with this, so a band or a damage rect that holds only the ring's edge paints it too.
+    pub fn visible_ringed(&self, plate: RectP) -> bool {
+        self.visible(geom::ring_bounds(plate, self.env.scale))
+    }
+
     pub fn scale(&self) -> Scale {
         self.env.scale
     }
@@ -521,12 +527,27 @@ impl EventCx<'_> {
         self.disp.effects.push(Effect::Damage(r));
     }
 
+    /// Damages `plate` and the focus ring outside it (geom::ring_bounds): what a control repaints when its look
+    /// changes.
+    pub fn damage_ringed(&mut self, plate: RectP) {
+        let r = geom::ring_bounds(plate, self.env.scale);
+        self.damage(r);
+    }
+
     pub fn redraw(&mut self) {
         self.disp.effects.push(Effect::Redraw);
     }
 
+    /// The window lays out again and repaints its whole client: what a change of state asks for when the caller does
+    /// not damage every pixel it changed (a page, a fold, a count, new data).
     pub fn relayout(&mut self) {
         self.disp.effects.push(Effect::Relayout);
+    }
+
+    /// The window lays out again (new nodes for hit testing and accessibility) and repaints nothing: for a caller
+    /// that damaged, or scrolled, every pixel it changed itself.
+    pub fn relayout_nodes(&mut self) {
+        self.disp.effects.push(Effect::RelayoutNodes);
     }
 
     pub fn set_focus(&mut self, id: NodeId) {
@@ -587,9 +608,20 @@ impl EventCx<'_> {
         self.disp.effects.push(Effect::CancelTimer(id));
     }
 
-    /// Retained scroll: the host moves the viewport's pixels by dy and paints only the exposed strip.
+    /// Retained scroll: the host moves the viewport's pixels by dy and paints only the exposed strip. The halo of the
+    /// focused or the hot node that reaches into the viewport from outside (a ring over its edge) is not content: it is
+    /// repainted where it was and where the move took it.
     pub fn scroll(&mut self, viewport: RectP, dy: i32) {
         self.disp.effects.push(Effect::Scroll { viewport, dy });
+        for id in [self.disp.state.focused, self.disp.state.hot].into_iter().flatten() {
+            let inside = self.disp.frame.get(id).is_some_and(|n| n.rect.intersect(viewport) == n.rect);
+            let Some(halo) = self.disp.node_halo(id, &self.env).filter(|_| !inside) else { continue };
+            let r = halo.intersect(viewport);
+            if !r.is_empty() {
+                self.disp.effects.push(Effect::Damage(r));
+                self.disp.effects.push(Effect::Damage(r.offset(0, dy).intersect(viewport)));
+            }
+        }
     }
 
     /// The IME composition window and the accessibility caret.

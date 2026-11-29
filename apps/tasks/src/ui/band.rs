@@ -289,6 +289,8 @@ fn tune_why(r: TuneRefusal, key: ProcKey, g: &KillGuard, lang: UiLang) -> Option
 /// The row's name as the menu and the band say it: a group's label without its count, a process's image name.
 pub fn name_of(s: &TasksScreen, kind: RowKind, key: RowKey, label: &str, members: usize) -> String {
     match kind {
+        // The label the row shows (the name of its program); the image name only when the row has none.
+        RowKind::Proc(_) if !label.is_empty() => label.to_string(),
         RowKind::Proc(p) => s.v.shown_name(key, p),
         _ => label.strip_suffix(&format!(" ({members})")).unwrap_or(label).to_string(),
     }
@@ -565,6 +567,8 @@ fn more_items(p: &Plan, lang: UiLang, page: Page) -> Vec<MenuItem> {
 #[derive(Default)]
 pub struct BandState {
     bar: Option<CommandBar>,
+    /// The band's place after the last layout (physical px): what a new fill of the bar repaints.
+    rect: RectP,
     /// What the bar was last filled for: the selection, the frame and the tune counter.
     sig: Option<(Vec<RowKey>, u64, u64, u64)>,
     /// Counts the outcomes of tune batches: a change of the book is a reason to fill the bar again.
@@ -584,9 +588,11 @@ impl BandState {
         self.bar.as_ref()
     }
 
-    /// The last Altro menu's own rows are built by the screen; this only tells the bar its menu closed.
-    pub fn on_menu_closed(&mut self) {
+    /// The last Altro menu's own rows are built by the screen; this only tells the bar its menu closed, and repaints
+    /// the button that showed it open.
+    pub fn on_menu_closed(&mut self, cx: &mut EventCx) {
         if let Some(b) = self.bar.as_mut() {
+            b.damage_open(cx);
             b.set_open(None);
             b.set_more_open(false);
         }
@@ -648,6 +654,7 @@ pub fn layout(s: &mut TasksScreen, cx: &mut LayoutCx, rect: RectP) -> i32 {
     let bar = ensure(&mut s.p.band, lang);
     let r = RectP { l: rect.l + cx.px(MARGIN_L), t: rect.t, r: rect.r - cx.px(MARGIN_R), b: rect.t + cx.px(BAR_H) };
     bar.layout(cx, r);
+    s.p.band.rect = RectP { b: rect.t + cx.px(HEIGHT), ..rect };
     cx.px(HEIGHT)
 }
 
@@ -727,7 +734,9 @@ pub fn sync(s: &mut TasksScreen, cx: &mut EventCx) {
         it.enabled = p.properties.enabled;
         it.tip = tip(&p.properties, t(lang, k::TASKS_BAND_TIP_PROPERTIES));
     }
-    cx.relayout();
+    // Filled again at every sample: only the band is repainted (a page switch repaints the rest).
+    cx.relayout_nodes();
+    cx.damage(s.p.band.rect);
     // The Status column follows the book of the rows just read.
     if std::mem::take(&mut s.p.band.pipeline) {
         let now = cx.now_ms();
@@ -841,6 +850,7 @@ pub fn on_out(s: &mut TasksScreen, cx: &mut EventCx, out: CommandBarOut) {
             order::note_menu_open(&mut s.p.order);
             if let Some(b) = s.p.band.bar.as_mut() {
                 b.set_open(Some(id));
+                b.damage_open(cx);
             }
         }
         CommandBarOut::OpenMore(rect) => {
@@ -852,6 +862,7 @@ pub fn on_out(s: &mut TasksScreen, cx: &mut EventCx, out: CommandBarOut) {
             let Some(bar) = s.p.band.bar.as_mut() else { return };
             let items = bar.more_menu(more_items(&p, lang, page));
             bar.set_more_open(true);
+            bar.damage_open(cx);
             cx.open_menu(items, Anchor::Below(rect));
             order::note_menu_open(&mut s.p.order);
         }

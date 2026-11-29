@@ -532,7 +532,7 @@ impl Widget for PathBar {
             let focus = if it.seg == Some(last) { Focusable::Tab } else { Focusable::Roving };
             let mut node = Node::new(node_id, role, it.plate)
                 .parent(group)
-                .flags(NodeFlags::HOVER_FADE)
+                .flags(NodeFlags::HOVER_FADE | NodeFlags::HOT_PAINTS_PARENT)
                 .focus(focus)
                 .label(label)
                 .actions(Actions::CLICK | Actions::FOCUS);
@@ -545,7 +545,7 @@ impl Widget for PathBar {
                 cx.push(
                     Node::new(self.node(CHEV_BASE + i as u32), Role::Button, it.chev)
                         .parent(group)
-                        .flags(NodeFlags::HOVER_FADE)
+                        .flags(NodeFlags::HOVER_FADE | NodeFlags::HOT_PAINTS_PARENT)
                         .label(name.clone())
                         .description(name)
                         .actions(Actions::CLICK),
@@ -556,7 +556,7 @@ impl Widget for PathBar {
         cx.push(
             Node::new(self.node(REFRESH_SLOT), Role::Button, self.refresh)
                 .parent(group)
-                .flags(NodeFlags::HOVER_FADE)
+                .flags(NodeFlags::HOVER_FADE | NodeFlags::HOT_PAINTS_PARENT)
                 .focus(Focusable::Roving)
                 .label(name.clone())
                 .description(name)

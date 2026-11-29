@@ -59,7 +59,7 @@ fn paint_items(st: &PerfState, cx: &mut PaintCx, c: &ColorTokens, hc: bool) {
         if r.b <= g.list.t || r.t >= g.list.b {
             continue;
         }
-        if !cx.visible(r) {
+        if !cx.visible_ringed(r) {
             continue;
         }
         let id = PerfState::item_node(i);
@@ -157,7 +157,7 @@ fn paint_pane(st: &PerfState, cx: &mut PaintCx, c: &ColorTokens, hc: bool) {
     }
     for (i, row) in page.who.iter().enumerate() {
         let Some(&rr) = g.who_rows.get(i) else { break };
-        if !cx.visible(rr) {
+        if !cx.visible_ringed(rr) {
             continue;
         }
         let id = PerfState::who_node(i);

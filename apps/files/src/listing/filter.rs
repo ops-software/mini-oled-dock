@@ -291,6 +291,10 @@ mod tests {
         let only = |families: FamilySet, text: &str| ViewFilter { query: text.into(), families };
         s.set_view_filter(only(FamilySet::default().toggled(NameFamily::Images), ""));
         assert_eq!(shown(&s), ["a.png", "b.JPG"]);
+        // A row the filter hides has no row at all: the table drops it from the selection and the focus.
+        let id = |s: &EntryStore, n: &str| s.find(n.as_bytes()).expect("the entry is live");
+        assert_eq!(s.row_of(id(&s, "c.txt")), None);
+        assert_eq!(s.row_of(id(&s, "b.JPG")), Some(1));
         assert_eq!(s.unfiltered_len(), 5, "the hidden file is not counted, the other kinds are");
         s.set_view_filter(only(FamilySet::default().toggled(NameFamily::Images).toggled(NameFamily::Folders), "a"));
         assert_eq!(shown(&s), ["data", "a.png"], "a folder with an a in it, and the image: both families and the text");

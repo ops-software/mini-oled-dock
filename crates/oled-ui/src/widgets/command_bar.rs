@@ -378,6 +378,22 @@ impl CommandBar {
         self.slots.iter().find(|(e, _)| *e == i).map(|(_, r)| *r)
     }
 
+    /// The rect of the More button after the last layout (None while it is not shown).
+    pub fn more_rect(&self) -> Option<RectP> {
+        let i = self.entries.iter().position(|e| matches!(e, BarEntry::More))?;
+        self.slots.iter().find(|(e, _)| *e == i).map(|(_, r)| *r)
+    }
+
+    /// Damages the buttons whose menu is open (their open plate and chevron, ring included), before a set_open or a
+    /// set_more_open changes them.
+    pub fn damage_open(&self, cx: &mut EventCx) {
+        let open = self.open.and_then(|id| self.rect_of(id));
+        let more = if self.more_open { self.more_rect() } else { None };
+        for r in [open, more].into_iter().flatten() {
+            cx.damage_ringed(r);
+        }
+    }
+
     /// The More menu: the folded buttons in bar order, then a separator, then `own` (the menu's own items).
     pub fn more_menu(&self, own: Vec<MenuItem>) -> Vec<MenuItem> {
         let mut out: Vec<MenuItem> = self

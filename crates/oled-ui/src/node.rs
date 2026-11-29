@@ -91,6 +91,12 @@ impl NodeFlags {
     pub const HOVER_FADE: NodeFlags = NodeFlags(256);
     pub const MIXED: NodeFlags = NodeFlags(512);
     pub const A11Y_HIDDEN: NodeFlags = NodeFlags(1024);
+    /// The node's focus ring is drawn around its parent (one ring around a group): a repaint of the node's halo is one of
+    /// the parent's too.
+    pub const RING_AROUND_PARENT: NodeFlags = NodeFlags(2048);
+    /// The parent's look follows the node's hover (a bar whose rim lights while any of its parts is hot): a repaint of
+    /// the node's halo is one of the parent's too.
+    pub const HOT_PAINTS_PARENT: NodeFlags = NodeFlags(4096);
 
     /// True when every bit of `o` is set.
     pub const fn contains(self, o: NodeFlags) -> bool {

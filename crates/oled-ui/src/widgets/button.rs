@@ -396,6 +396,11 @@ impl Button {
         self.show = s;
     }
 
+    /// The rect of the last layout.
+    pub fn rect(&self) -> RectP {
+        self.rect
+    }
+
     /// The button's node (slot 0 of its id).
     pub fn node_id(&self) -> NodeId {
         NodeId::new(self.id, 0)
@@ -446,6 +451,10 @@ impl Widget for Button {
     }
 
     fn paint(&self, cx: &mut PaintCx) {
+        // A button not laid out (its screen hides it) paints nothing.
+        if self.rect.is_empty() {
+            return;
+        }
         let face = Face {
             kind: self.kind,
             label: &self.label,

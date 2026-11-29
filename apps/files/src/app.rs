@@ -236,7 +236,7 @@ impl Real {
         let _root = oled_sys::datadir::open_existing(false);
         let watch = oled_config::theme::ThemeWatch::open();
         self.lang_setting = oled_ui::theme_lang(watch.current().language);
-        self.lang = UiLang::from_lang(self.lang_setting);
+        self.lang = crate::langfile::resolve_lang(self.lang_setting);
         let install_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
         crate::langfile::load_lang_file(install_dir.as_deref(), self.lang.italian);
         let (Some(hub), Some(services)) = (self.hub.clone(), self.services.take()) else {
@@ -441,7 +441,7 @@ impl StepRunner for Real {
 /// window's formats and in every main window, which rebuilds what it caches (Msg::Lang).
 pub fn on_theme_change(shared: &Shared, cx: &mut LoopCx, file: &oled_config::theme::ThemeFile) {
     let setting = oled_ui::theme_lang(file.language);
-    let lang = UiLang::from_lang(setting);
+    let lang = crate::langfile::resolve_lang(setting);
     if lang == shared.lang.get() {
         return;
     }

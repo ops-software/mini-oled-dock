@@ -21,6 +21,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CANCELMODE, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WM_TIMER, WNDCLASSW,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    DeleteMenu, GetMenuItemInfoW, MENUITEMINFOW, MFT_SEPARATOR, MF_BYPOSITION, MIIM_FTYPE, MIIM_STRING, MIIM_SUBMENU,
+};
 
 use crate::shell::crumbs;
 use crate::shell::host::{fault, HostCfg};
@@ -255,6 +258,8 @@ fn show(cm: &IContextMenu, menu: HMENU, owner: HWND, m: &MenuReq, ext: &str, w: 
             SetTimer(Some(owner), DISMISS_TIMER, ms, None);
         }
     }
+    // The handlers loaded for this menu may have set another mode for the process: dark again, right before it shows.
+    oled_sys::darkmenu::init();
     // SAFETY: a live menu and window of this thread's; TPM_RETURNCMD makes the result the chosen id.
     let chosen = unsafe { TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, m.at.0, m.at.1, owner, None) };
     // SAFETY: as above; WM_NULL lets the menu's own loop end cleanly (the documented TrackPopupMenu pattern).
@@ -300,6 +305,63 @@ impl Drop for Menu {
         // SAFETY: created by CreatePopupMenu, destroyed once.
         let _ = unsafe { DestroyMenu(self.0) };
     }
+}
+
+/// The text of a menu item compared for repeats: no mnemonic marks, no edge blanks, no case.
+fn label_key(text: &str) -> String {
+    text.replace('&', "").trim().to_lowercase()
+}
+
+/// The positions to remove from a menu whose top-level items have these labels (None: a separator, a submenu or an
+/// item without text, which are never removed): every leaf item whose label an earlier item already has. Windows 11
+/// builds the classic menu from the extensions' legacy handlers and, below them, once more from the same extensions'
+/// packaged commands, so an extension that has both (a file-lock tool, a batch renamer) shows twice. The first item is
+/// kept: it is the legacy handler's, which has a verb of its own.
+pub fn repeated(labels: &[Option<String>]) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (i, label) in labels.iter().enumerate() {
+        let Some(key) = label.as_deref().map(label_key).filter(|k| !k.is_empty()) else { continue };
+        if !seen.insert(key) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// The labels of the top-level items of `menu`, as `repeated` reads them.
+fn top_labels(menu: HMENU) -> Vec<Option<String>> {
+    // SAFETY: a live menu of this thread's.
+    let n = unsafe { GetMenuItemCount(Some(menu)) }.max(0);
+    (0..n)
+        .map(|i| {
+            let mut buf = [0u16; 256];
+            let mut mi = MENUITEMINFOW {
+                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_STRING | MIIM_SUBMENU | MIIM_FTYPE,
+                dwTypeData: windows::core::PWSTR(buf.as_mut_ptr()),
+                cch: (buf.len() - 1) as u32,
+                ..Default::default()
+            };
+            // SAFETY: `mi` is sized and points at a buffer of the length it states; `i` is a position in the menu.
+            unsafe { GetMenuItemInfoW(menu, i as u32, true, &mut mi) }.ok()?;
+            if !mi.hSubMenu.0.is_null() || mi.fType.0 & MFT_SEPARATOR.0 != 0 {
+                return None;
+            }
+            let len = buf.iter().position(|&u| u == 0).unwrap_or(buf.len());
+            Some(String::from_utf16_lossy(buf.get(..len).unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// Removes the repeated top-level items of `menu` (see `repeated`); returns how many.
+fn drop_repeats(menu: HMENU) -> usize {
+    let gone = repeated(&top_labels(menu));
+    for &i in gone.iter().rev() {
+        // SAFETY: a position of the menu; positions after it shift, which the reverse order allows for.
+        let _ = unsafe { DeleteMenu(menu, i as u32, MF_BYPOSITION) };
+    }
+    gone.len()
 }
 
 /// The folder's IContextMenu for `children` (the id lists stay alive in the returned Vec while it is used). With
@@ -426,6 +488,10 @@ fn menu(m: MenuReq, w: &Writer, cfg: &HostCfg) -> std::result::Result<ShellEvt, 
         (cm, ids)
     };
     let cm = cm.get();
+    let removed = drop_repeats(menu.0);
+    if removed > 0 {
+        oled_sys::log!("shell: menu {}: {removed} repeated item(s) left out", m.req.0);
+    }
     let chosen = if cfg.test_no_ui {
         w.send(&ShellEvt::MenuShown { req: m.req });
         cfg.pick.as_deref().and_then(|p| find_verb(cm, menu.0, &ext, p)).unwrap_or(0)
@@ -464,6 +530,64 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(canonical(v), want, "{v}");
+        }
+    }
+
+    fn labels(items: &[&str]) -> Vec<Option<String>> {
+        items.iter().map(|s| (!s.is_empty() && !s.starts_with('>')).then(|| s.to_string())).collect()
+    }
+
+    /// The classic menu of a text file on a Windows 11 system with a file-lock tool and a batch renamer installed (made-up names) (the
+    /// legacy handlers first, the same extensions' packaged commands below): each of those showed twice.
+    #[test]
+    fn repeated_items_are_the_later_ones() {
+        let menu = labels(&[
+            "Apr&i",
+            "Sblocca con Esempio",
+            "Rinomina in blocco",
+            "Apr&i con",
+            "Cop&ia come percorso",
+            "Sblocca con Esempio",
+            "&Condividi",
+            "Rinomina in b&locco",
+            "",
+            "Tag&lia",
+        ]);
+        assert_eq!(repeated(&menu), vec![5, 7]);
+    }
+
+    #[test]
+    fn separators_and_submenus_never_count_as_repeats() {
+        // None is a separator or a submenu; two of them in a row, or a repeat of a submenu's name, stay.
+        assert!(repeated(&[None, Some("A".into()), None, None, Some("B".into())]).is_empty());
+        assert!(repeated(&labels(&["Apri", "Modifica", "Stampa"])).is_empty());
+        assert_eq!(repeated(&labels(&["Copia", "&copia ", "COPIA"])), vec![1, 2], "case, blanks and marks ignored");
+        assert!(repeated(&[Some(String::new()), Some(" ".into())]).is_empty(), "no text, no label");
+    }
+
+    /// The real classic menu of a file on this PC, built (never shown) the way the host builds it: no label shows
+    /// twice at the top level once the repeats are dropped. On a PC with an extension that registers both a legacy
+    /// handler and a packaged command it fails without `drop_repeats`; elsewhere it passes either way.
+    #[test]
+    fn real_menu_has_no_repeated_item() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        // SAFETY: COM for this test's thread; a second initialisation only reports it.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let root = crate::testkit::TempRoot::new("menu_repeats");
+        let file = root.file("a.txt", b"x");
+        let dir = root.path().to_path_buf();
+        let child = WidePath::parse(file.to_str().unwrap()).unwrap();
+        let parent = WidePath::parse(dir.to_str().unwrap()).unwrap();
+        let built = context_menu(&parent, &[child], HWND::default(), &HostCfg::default());
+        if let Ok((cm, _ids)) = built {
+            // SAFETY: a new menu of this thread's, destroyed below.
+            let menu = Menu(unsafe { CreatePopupMenu() }.unwrap());
+            // SAFETY: a live menu and the id range of the host.
+            let _ = unsafe { cm.QueryContextMenu(menu.0, 0, FIRST_ID, LAST_ID, CMF_NORMAL | CMF_CANRENAME) };
+            drop_repeats(menu.0);
+            let left = top_labels(menu.0);
+            drop(cm);
+            assert!(repeated(&left).is_empty(), "repeated labels left in {left:?}");
         }
     }
 

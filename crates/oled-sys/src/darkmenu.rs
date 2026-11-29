@@ -33,46 +33,49 @@ pub fn plan(build: u32) -> Plan {
     }
 }
 
-/// Opts this process in to dark system menus. Call once, early, before any menu is shown. Safe to call on any build and
-/// when uxtheme lacks the ordinals: the menus then stay light.
+/// Opts this process in to dark system menus. Call early, before any menu is shown, and again right before a menu
+/// whose handlers were loaded since (a handler that sets another mode would leave that menu light). Safe to call on any
+/// build and when uxtheme lacks the ordinals: the menus then stay light. Returns the mode that was set before this
+/// call (0 for the first call of a process), or None where nothing was called.
 #[cfg(windows)]
-pub fn init() {
+pub fn init() -> Option<i32> {
     use windows::core::{w, PCSTR};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
     let p = plan(build_number());
     if p == Plan::Nothing {
-        return;
+        return None;
     }
     // SAFETY: a fixed name, loaded from the system directory only; the handle is kept for the life of the process.
     let Ok(ux) = (unsafe { LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }) else {
-        return;
+        return None;
     };
     let ordinal = |n: usize| PCSTR(n as *const u8);
     // SAFETY: `ux` is a loaded module; a missing ordinal gives None. The transmutes give each export the signature it
     // has on the builds chosen by plan() (extern "system", one argument, and no argument for the flush).
     unsafe {
-        let Some(set) = GetProcAddress(ux, ordinal(135)) else { return };
-        match p {
-            Plan::PreferredMode(mode) => {
-                let f: extern "system" fn(i32) -> i32 = std::mem::transmute(set);
-                f(mode);
-            }
+        let set = GetProcAddress(ux, ordinal(135))?;
+        let f: extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+        let before = match p {
+            Plan::PreferredMode(mode) => Some(f(mode)),
             Plan::AllowApp => {
-                let f: extern "system" fn(i32) -> i32 = std::mem::transmute(set);
                 f(1);
+                None
             }
-            Plan::Nothing => return,
-        }
+            Plan::Nothing => return None,
+        };
         if let Some(flush) = GetProcAddress(ux, ordinal(136)) {
             let f: extern "system" fn() = std::mem::transmute(flush);
             f();
         }
+        before
     }
 }
 
 #[cfg(not(windows))]
-pub fn init() {}
+pub fn init() -> Option<i32> {
+    None
+}
 
 #[cfg(windows)]
 fn build_number() -> u32 {
@@ -106,5 +109,31 @@ mod tests {
     #[test]
     fn init_never_panics() {
         init();
+    }
+
+    /// The mode really is ForceDark after init, and a second call restores it after a handler loaded into the process
+    /// set another one (what the shell host does before each menu). Needs a build whose ordinal 135 sets a mode.
+    #[cfg(windows)]
+    #[test]
+    fn init_forces_dark_and_restores_it() {
+        use windows::core::{w, PCSTR};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        if !matches!(plan(build_number()), Plan::PreferredMode(_)) {
+            return;
+        }
+        let set_raw = |mode: i32| -> i32 {
+            // SAFETY: uxtheme from the system directory; on these builds ordinal 135 is SetPreferredAppMode(int).
+            unsafe {
+                let ux = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).expect("uxtheme");
+                let f = GetProcAddress(ux, PCSTR(135 as *const u8)).expect("ordinal 135");
+                let f: extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+                f(mode)
+            }
+        };
+        init();
+        assert_eq!(set_raw(FORCE_DARK), FORCE_DARK, "init left the process on ForceDark");
+        assert_eq!(set_raw(0), FORCE_DARK, "a handler sets the default mode");
+        assert_eq!(init(), Some(0), "init sees the handler's mode");
+        assert_eq!(set_raw(FORCE_DARK), FORCE_DARK, "and puts ForceDark back");
     }
 }

@@ -135,6 +135,28 @@ fn win() -> Win {
 
 // ---- F3.7
 
+/// While the field is open its caret blinks by the field's own damage: the window shows every blink, and no blink
+/// repaints the whole window.
+#[test]
+fn the_caret_blinks_without_repainting_the_whole_window() {
+    let mut w = win();
+    w.begin("notes.txt");
+    assert!(w.renaming());
+    w.h.present();
+    let client = oled_ui::RectP::wh(0, 0, 800, 500);
+    let mut blinks = 0;
+    for n in 0..8 {
+        w.h.advance(265);
+        let damage = w.h.pending_damage();
+        assert!(!damage.contains(&client), "blink {n} repaints the whole window");
+        blinks += usize::from(!damage.is_empty());
+        assert_eq!(w.h.stale(), None, "blink {n}");
+    }
+    assert!(blinks >= 2, "the caret blinks ({blinks})");
+    w.h.key("Esc");
+    assert!(!w.renaming());
+}
+
 #[test]
 fn stem_preselected() {
     let mut w = win();

@@ -165,6 +165,16 @@ fn display_name_has_one_entry() {
     }
 }
 
+/// The window serves its tree to UI Automation clients, as tasks' does: the package turns the kit's bridge on by default.
+/// Without it a build of this package alone (the release job builds each app on its own) has no bridge, and a client
+/// reading the real window finds only the window, although every tree of these tests is complete.
+#[test]
+fn the_window_serves_ui_automation() {
+    // (files' a11y feature, the kit's bridge): the feature is a default one, and it turns the kit's bridge on.
+    let built = (cfg!(feature = "a11y"), oled_ui::host::SERVES_UI_AUTOMATION);
+    assert_eq!(built, (true, true), "files' default features hold a11y, which builds the kit with its bridge");
+}
+
 #[test]
 fn the_overlap_check_catches_a_planted_collision() {
     let line = RectP { l: 10, t: 100, r: 110, b: 116 };

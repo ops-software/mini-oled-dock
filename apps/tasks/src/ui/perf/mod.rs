@@ -496,7 +496,9 @@ pub fn sync(s: &mut TasksScreen, cx: &mut EventCx) {
         None => Vec::new(),
     };
     if sig != s.perf.sig {
-        cx.relayout();
+        // The pane's contents move inside the page, which the list and the view below cover: its nodes are laid out
+        // again and nothing else is repainted.
+        cx.relayout_nodes();
     }
     let (list, view) = s.perf.rects();
     cx.damage(list);

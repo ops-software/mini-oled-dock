@@ -687,7 +687,8 @@ impl SidebarList {
         let scale = self.scale;
         let px = |v: i32| scale.px(v);
         for (i, (it, row)) in self.items.iter().zip(&self.rows).enumerate() {
-            if !cx.visible(*row) {
+            // The focus ring reaches past the row: a band that holds only the ring's edge paints the row too.
+            if !cx.visible_ringed(*row) {
                 continue;
             }
             let (id, row) = (self.row_node(i), *row);

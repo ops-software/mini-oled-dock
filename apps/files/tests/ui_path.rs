@@ -402,6 +402,46 @@ fn enter_folder_file_shell_virtual_command_paths() {
 }
 
 #[test]
+fn enter_in_the_path_field_hands_the_keyboard_to_the_list() {
+    let root = tree();
+    let mut w = win_at(&root);
+    let r = root_text(&root);
+    let in_list = |w: &Win| w.h.focused().is_some_and(|n| n.owner() == files_engine::tab::TABLE_ID);
+    let focused = |w: &Win| {
+        let t = &w.h.screen().tabs().active().table;
+        t.focused().and_then(|k| t.model().row_of(k)).map(|row| t.model().label(row).to_string())
+    };
+    // A folder: the list takes the keyboard, so End and the arrows move in it.
+    queue(&w, &wp(&format!(r"{r}\beta")));
+    w.type_path(&format!(r"{r}\beta"));
+    w.enter();
+    assert_eq!(w.at(), Location::Fs(wp(&format!(r"{r}\beta"))));
+    assert!(in_list(&w), "the list has the keyboard: {:?}", w.h.focused());
+    w.h.key("End");
+    w.h.render();
+    assert_eq!(focused(&w).as_deref(), Some("note.txt"), "End reaches the last row");
+    w.h.key("Up");
+    w.h.render();
+    assert_eq!(focused(&w).as_deref(), Some("alpha"), "Up moves in the list");
+    // A file: its folder opens with the file selected, the keyboard on it.
+    queue(&w, &wp(&r));
+    w.type_path(&format!(r#""{r}\note.txt""#));
+    w.enter();
+    assert!(in_list(&w), "{:?}", w.h.focused());
+    assert_eq!(focused(&w).as_deref(), Some("note.txt"));
+    // A known folder through shell:.
+    w.h.screen().shared().session.borrow_mut().known.insert("downloads".into(), format!(r"{r}\Gamma"));
+    queue(&w, &wp(&format!(r"{r}\Gamma")));
+    w.type_path("shell:Downloads");
+    w.enter();
+    assert!(in_list(&w), "{:?}", w.h.focused());
+    // A path that is not there: the keyboard stays in the field with the error.
+    w.type_path(&format!(r"{r}\no-such-folder"));
+    w.enter();
+    assert!(!in_list(&w), "the field keeps the keyboard to fix the path");
+}
+
+#[test]
 fn not_found_sets_error_and_stays() {
     let root = tree();
     let mut w = win_at(&root);

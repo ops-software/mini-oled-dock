@@ -421,3 +421,65 @@ fn the_switch_off_keeps_the_clipboard_and_the_files_as_they_are() {
         assert!(!it.enabled && it.tip == "Not available in this alpha: use File Explorer", "{cmd:?}");
     }
 }
+
+/// The ids of a menu's rows, separators left out.
+fn menu_ids(items: &[oled_ui::MenuItem]) -> Vec<u32> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            oled_ui::MenuItem::Command(id) | oled_ui::MenuItem::Custom { id, .. } => Some(id.0),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the row of that id is enabled, and the note it carries.
+fn menu_state(items: &[oled_ui::MenuItem], id: u32) -> Option<(bool, Option<String>)> {
+    items.iter().find_map(|i| match i {
+        oled_ui::MenuItem::Custom { id: x, enabled, note, .. } if x.0 == id => {
+            Some((*enabled, note.as_ref().map(|n| n.to_string())))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn the_row_menu_starts_with_cut_copy_and_paste_as_the_bar_allows_them() {
+    let mut w = win();
+    let (cut, copy, paste) = (Cmd::Cut as u32, Cmd::Copy as u32, Cmd::Paste as u32);
+    // A file, the clipboard empty: Cut and Copy on, Paste off with the bar's reason.
+    w.select(1, 1);
+    w.key("Apps");
+    let items = w.h.menus()[0].items.clone();
+    assert_eq!(menu_ids(&items)[..3], [cut, copy, paste], "{items:?}");
+    assert!(matches!(items.get(3), Some(oled_ui::MenuItem::Separator)), "a separator under them: {items:?}");
+    assert_eq!(menu_state(&items, cut), Some((true, None)));
+    assert_eq!(menu_state(&items, copy), Some((true, None)));
+    let (on, tip) = w.paste_state();
+    assert!(!on);
+    assert_eq!(menu_state(&items, paste), Some((false, Some(tip))), "Paste says why, as the bar does");
+    // Copy from the menu puts the file on the clipboard, as Ctrl+C does.
+    w.key("Down").key("Down").key("Enter");
+    assert!(w.h.menus().is_empty(), "the pick closes the menu");
+    let notes = w.path("notes.txt");
+    assert_eq!(w.h.clipboard().paths, [notes]);
+    assert_eq!(w.h.clipboard().effect, DropEffect::Copy);
+    // Files on the clipboard: Paste is on; on a file row it pastes into the open folder.
+    let a = w.root.file("src/a.txt", b"x");
+    w.place(std::slice::from_ref(&a), DropEffect::Copy);
+    w.select(1, 1);
+    w.key("Apps");
+    let items = w.h.menus()[0].items.clone();
+    assert_eq!(menu_state(&items, paste).map(|s| s.0), Some(true), "{items:?}");
+    w.key("Down").key("Down").key("Down").key("Enter");
+    let src = wp(&a.to_string_lossy());
+    assert_eq!(w.f.ops.calls().last(), Some(&OpsCall::Copy(refs(std::slice::from_ref(&src)), w.dir())));
+    // On a folder row, Paste goes into that folder, as File Explorer's does.
+    w.select(0, 0);
+    w.key("Apps");
+    let items = w.h.menus()[0].items.clone();
+    let into = menu_ids(&items)[2];
+    assert_eq!(menu_state(&items, into).map(|s| s.0), Some(true), "{items:?}");
+    w.key("Down").key("Down").key("Down").key("Enter");
+    assert_eq!(w.f.ops.calls().last(), Some(&OpsCall::Copy(refs(&[src]), w.item("invoices"))));
+}

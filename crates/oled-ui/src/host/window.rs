@@ -180,6 +180,13 @@ impl WinHost {
         self.damage.all(client);
     }
 
+    /// A relayout and a repaint of the whole client: a change of state the screen did not damage itself may have moved
+    /// or changed any pixel.
+    pub(crate) fn relayout(&mut self) {
+        self.needs_layout = true;
+        self.redraw();
+    }
+
     /// A new client size: a relayout and a full repaint.
     pub(crate) fn resize(&mut self, size: SizeP) {
         if size != self.client {
@@ -255,7 +262,7 @@ impl WinHost {
             Reply::None => {}
             Reply::Damage(d) => self.add_damage(d),
             Reply::Redraw => self.redraw(),
-            Reply::Relayout => self.needs_layout = true,
+            Reply::Relayout => self.relayout(),
             Reply::Close => self.defer(Sys::Destroy),
         }
     }
@@ -781,7 +788,8 @@ pub(crate) fn apply_effects(host: &mut WinHost, effects: Vec<Effect>) {
             // KA2's own arms (K1a.7-K1a.9).
             Effect::Damage(r) => host.add_damage(r),
             Effect::Redraw => host.redraw(),
-            Effect::Relayout => host.needs_layout = true,
+            Effect::Relayout => host.relayout(),
+            Effect::RelayoutNodes => host.needs_layout = true,
             Effect::CloseWindow => host.defer(Sys::Destroy),
             Effect::SetFocus(id) => {
                 let tokens = host.tokens();
@@ -1140,6 +1148,44 @@ mod tests {
             q.push(Retry::Msg { msg: 1, wp: 0, lp: 0 });
         }
         assert_eq!((q.len(), q.dropped), (RetryQueue::CAP, 3));
+    }
+
+    /// A screen with nothing in it.
+    struct Blank(crate::command::CommandTable);
+
+    impl crate::screen::Screen for Blank {
+        fn layout(&mut self, _: &mut crate::cx::LayoutCx, avail: SizeP) -> SizeP {
+            avail
+        }
+        fn paint(&self, _: &mut crate::cx::PaintCx) {}
+        fn event(&mut self, _: &mut crate::cx::EventCx, _: &crate::event::Event) -> crate::event::Reply {
+            crate::event::Reply::None
+        }
+        fn commands(&self) -> &crate::command::CommandTable {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn a_relayout_repaints_the_client_and_a_relayout_of_the_nodes_nothing() {
+        use crate::host::{AppId, EventLoop};
+        let lp = EventLoop::new(AppId("test"), crate::strings::Lang::En, crate::theme::ThemeSpec::oled()).unwrap();
+        let screen = Box::new(Blank(crate::command::CommandTable::new()));
+        let mut host = WinHost::headless(lp.shared(), screen, 96, SizeP { w: 300, h: 200 });
+        host.layout();
+        host.damage = Damage::default();
+        apply_effects(&mut host, vec![crate::dispatch::Effect::RelayoutNodes]);
+        assert!(host.needs_layout && host.damage.is_empty(), "the nodes only: the caller damaged what it changed");
+        host.layout();
+        apply_effects(&mut host, vec![crate::dispatch::Effect::Relayout]);
+        assert!(host.needs_layout);
+        assert_eq!(host.damage.rects(), [host.client_rect()], "EventCx::relayout repaints the whole client");
+        host.layout();
+        host.damage = Damage::default();
+        host.reply(crate::event::Reply::Relayout);
+        assert!(host.needs_layout);
+        assert_eq!(host.damage.rects(), [host.client_rect()], "so does Reply::Relayout");
+        host.deferred.clear();
     }
 
     #[test]

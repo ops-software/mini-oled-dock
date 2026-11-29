@@ -82,6 +82,8 @@ pub(crate) struct ToastStack {
     pub(crate) baseline: Option<i32>,
     life: Vec<Life>,
     placed: Vec<Placed>,
+    /// What the toasts can paint after the last layout: their rects, the slide below them and the focus ring around.
+    area: RectP,
     timing: Timing,
     /// The toast under the pointer and the one that holds the toast focus (F6).
     hot: Option<usize>,
@@ -93,6 +95,11 @@ pub(crate) struct ToastStack {
 }
 
 impl ToastStack {
+    /// What the toasts can paint after the last layout (empty without a toast).
+    pub(crate) fn area(&self) -> RectP {
+        self.area
+    }
+
     fn paused(&self, i: usize) -> bool {
         self.hot == Some(i) || self.focus == Some(i)
     }
@@ -236,7 +243,10 @@ pub(crate) fn on_due(stack: &mut ToastStack, now_ms: u64, fx: &mut Vec<Effect>) 
         changed = true;
     }
     if changed || stack.life.iter().any(|l| animating(l, stack.timing, now_ms)) {
-        fx.push(Effect::Relayout);
+        // A frame of a slide or a fade, or a toast gone: the stack's area is repainted, and the toasts left stand
+        // inside it (they only move down when one above them goes).
+        fx.push(Effect::Damage(stack.area));
+        fx.push(Effect::RelayoutNodes);
     }
 }
 
@@ -277,6 +287,7 @@ pub(crate) fn layout(cx: &mut LayoutCx<'_>, client: crate::geom::SizeP) {
     cx.disp.toasts.timing = timing;
     let n = cx.disp.toasts.specs.len();
     cx.disp.toasts.placed.clear();
+    cx.disp.toasts.area = RectP::EMPTY;
     if n == 0 {
         return;
     }
@@ -301,6 +312,10 @@ pub(crate) fn layout(cx: &mut LayoutCx<'_>, client: crate::geom::SizeP) {
         bottom = t - cx.px(STACK_GAP);
     }
     placed.reverse();
+    let halo = cx.px(size.focus_gap) + cx.scale().ring();
+    let slide = cx.px(timing.slide);
+    let area = placed.iter().fold(RectP::EMPTY, |a, p| a.union(RectP { b: p.rect.b + slide, ..p.rect }));
+    cx.disp.toasts.area = area.inset(-halo, -halo);
     for (i, (p, spec)) in placed.iter().zip(&specs).enumerate() {
         let id = NodeId::new(TOAST_OWNER, 2 * i as u32);
         cx.push(Node::new(id, Role::Alert, p.rect).label(spec.text.clone()));

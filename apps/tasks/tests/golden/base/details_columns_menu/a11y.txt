@@ -7,7 +7,7 @@ Tree
 SearchInput "Search processes" [focusable] ""
 Label "Details"
 Toolbar "Commands for the selection"
-  Button "Close ember" [disabled]
+  Button "Close Ember" [disabled]
   Button "End task" [focusable]
   Button "Efficiency mode" [focusable]
   Button "Priority: Normal" [focusable, expandable]

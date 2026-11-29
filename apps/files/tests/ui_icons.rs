@@ -234,6 +234,18 @@ fn a_disabled_pair_leaves_only_its_rows_out_of_a_request() {
     assert_eq!(asked, [ItemRef::Path(wp(r"C:\made-up\mixed\b.lnk"))], "{asked:?}");
 }
 
+/// A file without an extension draws the generic page from the first frame to the last: the class of the empty
+/// extension is never asked, and an icon Windows gives for it (a folder's, on some systems) is never drawn.
+#[test]
+fn a_file_without_an_extension_draws_the_generic_page() {
+    let f = Fakes::new();
+    f.icons.set_icon(b"");
+    let rows = [("readme", false, 58, day(1)), ("notes.txt", false, 10, day(1))];
+    let h = window(&f, r"C:\made-up\plain", &rows, no_known());
+    assert_eq!(art_of(&h, "readme"), Some(Art::FileGeneric), "never the class icon of the empty extension");
+    assert!(f.icons.noted().iter().all(|e| !e.is_empty()), "the empty extension is never asked: {:?}", f.icons.noted());
+}
+
 /// A window over a listing already queued on the fakes.
 fn window_queued(f: &Fakes, dir: &str) -> Harness<FilesScreen> {
     let shared = f.shared(UiLang::EN);

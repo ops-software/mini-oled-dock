@@ -163,6 +163,12 @@ pub fn focus_ring(plate: RectP, plate_radius: i32, s: Scale) -> FocusRing {
     FocusRing { rect: plate.inset(-grow, -grow), radius: plate_radius + grow, width }
 }
 
+/// What a plate and the ring outside it cover: the rect to cull a painter with, and to damage when the plate changes,
+/// so that no band and no damage rect cuts the ring.
+pub fn ring_bounds(plate: RectP, s: Scale) -> RectP {
+    focus_ring(plate, 0, s).rect
+}
+
 /// The ring on a row plate: the plate inset by one logical px, the radius shrunk by the same amount (never below 0).
 pub fn focus_ring_inset(plate: RectP, plate_radius: i32, s: Scale) -> FocusRing {
     let d = s.px(1);

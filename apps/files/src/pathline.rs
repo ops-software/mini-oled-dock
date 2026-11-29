@@ -409,7 +409,7 @@ fn commit(s: &mut FilesScreen, cx: &mut EventCx, text: &str) {
     match parse(text, &cwd, &env) {
         Parsed::Path(p) => start_stat(s, text, p, None),
         Parsed::Shell(name) => match env.known.iter().find(|(n, _)| *n == name) {
-            Some((_, p)) => window::navigate(s, cx, Location::Fs(p.clone()), None),
+            Some((_, p)) => go(s, cx, Location::Fs(p.clone()), None),
             None => not_found(s, cx, text),
         },
         Parsed::Virtual(target) => {
@@ -471,12 +471,12 @@ pub fn on_stat(s: &mut FilesScreen, cx: &mut EventCx, req: u64, path: WidePath, 
     }
     let Some(st) = s.chrome.path.stat.take() else { return false };
     match (found, st.command) {
-        (Some(true), _) => window::navigate(s, cx, Location::Fs(st.path), None),
+        (Some(true), _) => go(s, cx, Location::Fs(st.path), None),
         (Some(false), _) => match (st.path.parent(), st.path.file_name()) {
             (Some(dir), Some(name)) => {
                 let mut focus = Vec::new();
                 utf16_to_wtf8(name, &mut focus);
-                window::navigate(s, cx, Location::Fs(dir), Some(focus.into_boxed_slice()));
+                go(s, cx, Location::Fs(dir), Some(focus.into_boxed_slice()));
             }
             _ => not_found(s, cx, &st.text),
         },
@@ -484,6 +484,14 @@ pub fn on_stat(s: &mut FilesScreen, cx: &mut EventCx, req: u64, path: WidePath, 
         (None, None) => not_found(s, cx, &st.text),
     }
     true
+}
+
+/// A typed path's folder opens and the list takes the keyboard, as after Enter in File Explorer's address bar: End and
+/// the arrows move in the list, not in the address row.
+fn go(s: &mut FilesScreen, cx: &mut EventCx, to: Location, focus: Option<Box<[u8]>>) {
+    window::navigate(s, cx, to, focus);
+    s.region = window::Region::List;
+    cx.set_focus(oled_ui::NodeId::new(crate::tab::TABLE_ID, 0));
 }
 
 /// A chevron: the subfolders of that level are listed on the Bg lane, and on_siblings opens the list.

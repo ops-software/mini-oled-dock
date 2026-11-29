@@ -7,6 +7,13 @@ use std::path::Path;
 use oled_sys::lang::{LangFile, LANG_MAX_BYTES};
 use oled_trust::manifest::release::Version;
 
+/// The language of the process for a setting, the way every app of the suite takes it: the setting is applied to the
+/// process first (`auto` then reads Windows' language), then the kit's language is read back.
+pub fn resolve_lang(setting: oled_sys::i18n::Lang) -> oled_ui::UiLang {
+    oled_sys::i18n::apply(setting);
+    oled_ui::UiLang::from_lang(setting)
+}
+
 /// True when the folder is an installed image: dock.exe and suite.json sit beside files.exe.
 fn is_installed(dir: &Path) -> bool {
     dir.join("dock.exe").is_file() && dir.join("suite.json").is_file()

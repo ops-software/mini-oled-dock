@@ -141,13 +141,12 @@ fn settings_entry_is_where_the_menu_anchors() {
 #[test]
 fn printable_key_starts_search() {
     let mut h = open("frame_rail");
-    let all = rows(&h).len();
     focus_table(&mut h);
     h.type_text("o");
     assert_eq!(h.focused(), Some(NodeId::new(SEARCH, 0)), "the field took the focus");
     assert_eq!(h.screen().chrome().query(), "o", "and the character");
     assert_eq!(h.screen().parts().search.query(), "o");
-    assert!(rows(&h).len() < all, "the list is filtered at once");
+    assert!(h.screen().chrome().counted().is_some_and(|(n, total)| n > 0 && n < total), "the list is filtered at once");
     h.type_text("rbit");
     assert_eq!(h.screen().chrome().query(), "orbit");
 }

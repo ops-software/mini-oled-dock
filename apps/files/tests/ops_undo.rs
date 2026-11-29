@@ -11,14 +11,16 @@ use std::sync::{Arc, Mutex};
 use common::temp::{fence, fnv1a64, TempRoot};
 use files_engine::ops::binrec::{bin_record, forget_record, Forgot};
 use files_engine::ops::consts::CHUNK_ITEMS;
-use files_engine::ops::runner::{run, RunEnd, Work};
-use files_engine::ops::sink::attrs;
+use files_engine::ops::journal::{journal_rel, parse, PathRepr, Pre, St};
+use files_engine::ops::runner::{run, JournalCtx, RunEnd, Work};
+use files_engine::ops::sink::{attrs, landing, short_form, Landing};
 use files_engine::ops::undo::{check, plan, OsFs};
 use files_engine::ops_client::UndoRecord;
 use oled_trust::frame::files::{
     ChangeKind, Conflicts, OpEvt, OpId, OpKind, OpResult, Refusal, UndoEntry, UndoKind, WidePath,
 };
 use ops_util::*;
+use windows::core::HRESULT;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{ReOpenFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_SHARE_READ};
 
@@ -437,4 +439,281 @@ fn disposable_undo_recycle_restores() {
         assert_eq!(finished_undo(&evs), Some(UndoKind::OpenRecycleBin));
         assert_eq!(check(&rec, &OsFs), Ok(UndoKind::OpenRecycleBin), "FS-3 g not green: the bin opens");
     }
+}
+
+// ---- what Windows did with a clash ------------------------------------------------------------------------------
+
+/// A runner context fenced to `root` that answers every clash "keep both", as a person does in Windows' dialog.
+fn keep_both_ctx(root: &TempRoot) -> (files_engine::ops::runner::RunCtx, std::sync::mpsc::Receiver<OpEvt>) {
+    let (mut c, rx) = ctx(&[root]);
+    c.keep_both = true;
+    (c, rx)
+}
+
+#[test]
+fn a_copy_kept_beside_an_older_file_replaced_nothing_and_its_undo_takes_the_copy_alone() {
+    let root = TempRoot::new("undo_keep_both_copy");
+    let src = wp(&root.file("A/Note.txt", b"newer"));
+    root.file("B/Note.txt", b"older");
+    let older = wp(&root.at("B/Note.txt"));
+    let (c, rx) = keep_both_ctx(&root);
+    let end = run(OpId(40), job(OpKind::Copy, vec![src.clone()], Some(wp(&root.at("B"))), Conflicts::AskSystem), &c);
+    let evs: Vec<OpEvt> = rx.try_iter().collect();
+    assert_eq!(end.result, OpResult::Done, "{evs:?}");
+    assert_eq!(root.hash("B/Note.txt"), fnv1a64(b"older"), "the older file is kept");
+    let rec = record(40, &evs);
+    assert_eq!(rec.replaced, 0, "keep both replaced nothing: {evs:?}");
+    assert_eq!(end.replaced, 0);
+    let [e] = rec.entries.as_slice() else { panic!("one entry: {:?}", rec.entries) };
+    assert!(e.to != older && e.to.parent() == older.parent(), "the entry names the new copy: {:?}", e.to);
+    assert_eq!(attrs(&e.to).map(|a| a.0), Some(5), "the copy holds the newer bytes");
+    assert_eq!(check(&rec, &OsFs), Ok(UndoKind::RecycleCopies), "the copy can be undone");
+    // Its undo goes for the copy alone (planned only: a recycle would reach the volume's real Recycle Bin).
+    let p = plan(OpId(41), &rec);
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].kind, p[0].items.clone()), (OpKind::Recycle, vec![e.to.clone()]), "never the older file");
+}
+
+#[test]
+fn a_move_kept_beside_an_older_file_goes_back_and_leaves_the_older_one() {
+    let root = TempRoot::new("undo_keep_both_move");
+    let src = wp(&root.file("A/Note.txt", b"newer"));
+    root.file("B/Note.txt", b"older");
+    let (c, rx) = keep_both_ctx(&root);
+    let end = run(OpId(42), job(OpKind::Move, vec![src.clone()], Some(wp(&root.at("B"))), Conflicts::AskSystem), &c);
+    let evs: Vec<OpEvt> = rx.try_iter().collect();
+    assert_eq!(end.result, OpResult::Done, "{evs:?}");
+    assert!(!root.at("A/Note.txt").exists(), "moved");
+    let rec = record(42, &evs);
+    assert_eq!(rec.replaced, 0, "{evs:?}");
+    assert_eq!(check(&rec, &OsFs), Ok(UndoKind::MoveBack));
+    let (end, evs) = run_plan(43, plan(OpId(43), &rec), &[&root]);
+    assert_eq!(end.result, OpResult::Done, "{evs:?}");
+    assert_eq!(root.hash("A/Note.txt"), fnv1a64(b"newer"), "the moved file is back");
+    assert_eq!(root.hash("B/Note.txt"), fnv1a64(b"older"), "the older file stays where it was");
+    assert_eq!(root.hash_tree("B").len(), 1, "nothing else is left in B: {:?}", root.hash_tree("B"));
+}
+
+#[test]
+fn a_paste_that_replaced_an_older_file_still_refuses_its_undo() {
+    let root = TempRoot::new("undo_replaced_for_real");
+    let src = wp(&root.file("A/Note.txt", b"newer"));
+    root.file("B/Note.txt", b"older");
+    root.file("A/Fresh.txt", b"fresh");
+    let items = vec![src, wp(&root.at("A/Fresh.txt"))];
+    let (end, evs) = run_in(44, job(OpKind::Copy, items, Some(wp(&root.at("B"))), Conflicts::ReplaceAll), &[&root]);
+    assert_eq!(end.result, OpResult::Done, "{evs:?}");
+    assert_eq!(root.hash("B/Note.txt"), fnv1a64(b"newer"), "replaced");
+    let rec = record(44, &evs);
+    assert_eq!(rec.replaced, 1, "one file replaced an older one, the other was new");
+    assert_eq!(check(&rec, &OsFs), Err((Refusal::Replaced, "1".into())));
+}
+
+/// A folder copied or moved onto a folder of its name merges into it: the older items that folder held are not the
+/// paste's, so the paste counts as replacing and its undo is refused (it never recycles or moves back the merged
+/// folder).
+#[test]
+fn a_folder_merged_into_one_of_its_name_counts_as_replaced_and_refuses_its_undo() {
+    for (op, kind) in [(50, OpKind::Copy), (52, OpKind::Move)] {
+        let root = TempRoot::new(&format!("undo_merge_{op}"));
+        root.file("A/X/same.txt", b"newer");
+        root.file("A/X/new.txt", b"new");
+        root.file("B/X/same.txt", b"older");
+        root.file("B/X/old.txt", b"kept");
+        let items = vec![wp(&root.at("A/X"))];
+        let (end, evs) = run_in(op, job(kind, items, Some(wp(&root.at("B"))), Conflicts::ReplaceAll), &[&root]);
+        assert_eq!(end.result, OpResult::Done, "{kind:?}: {evs:?}");
+        assert_eq!(root.hash("B/X/old.txt"), fnv1a64(b"kept"), "{kind:?}: merged, the older item stays");
+        assert_eq!(root.hash("B/X/same.txt"), fnv1a64(b"newer"), "{kind:?}: the clash inside was replaced");
+        // A move reports the folder "not handled" (its items go into the folder there one by one): the merge is done
+        // all the same, and the UI keeps an undo record only with its entries, so Ctrl+Z says why it cannot undo.
+        assert!(!undo_entries(&evs).is_empty(), "{kind:?}: the record reaches the UI: {evs:?}");
+        let rec = record(op, &evs);
+        assert_eq!((rec.replaced, end.replaced, end.items), (1, 1, 1), "{kind:?}: the merge counts: {evs:?}");
+        assert_eq!(check(&rec, &OsFs), Err((Refusal::Replaced, "1".into())), "{kind:?}");
+    }
+}
+
+/// A paste of a folder that merges into one of its name and of a new file beside it: the merge may have replaced what
+/// the older folder held, so the whole paste counts as replacing and its undo is refused, though the new file alone
+/// could go back. A move reports the folder "not handled" and moves what it holds one by one: the merge is done all the
+/// same, and the journal says so.
+#[test]
+fn a_paste_with_a_merged_folder_and_a_new_file_refuses_its_undo() {
+    for (op, kind) in [(54, OpKind::Copy), (56, OpKind::Move)] {
+        let root = TempRoot::new(&format!("undo_merge_mixed_{op}"));
+        root.file("A/X/img1.jpg", b"newer");
+        root.file("A/y.txt", b"y");
+        root.file("B/X/img1.jpg", b"older");
+        let items = vec![wp(&root.at("A/X")), wp(&root.at("A/y.txt"))];
+        let data = files_engine::own_files::OwnDir::open(&root.dir("data")).unwrap();
+        let (mut c, rx) = ctx(&[&root]);
+        c.journal = Some(JournalCtx { dir: data.clone(), pid: 4_242, created: 1 });
+        let end = run(OpId(op), job(kind, items, Some(wp(&root.at("B"))), Conflicts::ReplaceAll), &c);
+        let evs: Vec<OpEvt> = rx.try_iter().collect();
+        assert_eq!(end.result, OpResult::Done, "{kind:?}: {evs:?}");
+        assert_eq!(root.hash("B/X/img1.jpg"), fnv1a64(b"newer"), "{kind:?}: the older file inside was replaced");
+        assert_eq!(root.hash("B/y.txt"), fnv1a64(b"y"), "{kind:?}");
+        let rec = record(op, &evs);
+        assert!(rec.replaced >= 1 && end.replaced == rec.replaced, "{kind:?}: the merge counts: {evs:?}");
+        assert_eq!(check(&rec, &OsFs), Err((Refusal::Replaced, rec.replaced.to_string().into())), "{kind:?}");
+        // The journal says what happened: the folder is done, at the folder of its name there.
+        let j = parse(&data.read(&journal_rel(OpId(op), 4_242)).unwrap()).unwrap();
+        let folder = j.latest().into_iter().find(|r| r.i == 0).cloned().expect("the folder's record");
+        assert_eq!((folder.st, folder.dst), (St::Done, Some(PathRepr::of(&wp(&root.at("B/X"))))), "{kind:?}");
+    }
+}
+
+/// `rel` held open as another program holds a file it works on: the handle shares only reading, so nothing may write,
+/// replace or delete the file until the guard is dropped.
+struct Held {
+    _opened: std::fs::File,
+    handle: HANDLE,
+}
+
+fn hold(root: &TempRoot, rel: &str) -> Held {
+    let opened = std::fs::File::open(root.at(rel)).unwrap();
+    // SAFETY: the live handle just opened; the new one is closed by Drop.
+    let handle = unsafe {
+        ReOpenFile(HANDLE(opened.as_raw_handle()), FILE_GENERIC_READ.0, FILE_SHARE_READ, FILE_FLAGS_AND_ATTRIBUTES(0))
+    }
+    .unwrap();
+    Held { _opened: opened, handle }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: the handle ReOpenFile returned, closed once.
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+/// A merge that stops inside (a file there is held open by another program, so the operation ends there) may already
+/// have replaced older files: the paste still refuses its undo, though the new file beside it could go back.
+#[test]
+fn a_merge_stopped_inside_still_refuses_its_undo() {
+    for (op, kind) in [(58, OpKind::Copy), (60, OpKind::Move)] {
+        let root = TempRoot::new(&format!("undo_merge_stopped_{op}"));
+        root.file("A/X/a.txt", b"newer a");
+        root.file("A/X/b.txt", b"newer b");
+        root.file("A/y.txt", b"y");
+        root.file("B/X/a.txt", b"older a");
+        root.file("B/X/b.txt", b"older b");
+        let held = hold(&root, "B/X/b.txt");
+        let items = vec![wp(&root.at("A/y.txt")), wp(&root.at("A/X"))];
+        let (end, evs) = run_in(op, job(kind, items, Some(wp(&root.at("B"))), Conflicts::ReplaceAll), &[&root]);
+        drop(held);
+        assert_eq!(root.hash("B/X/a.txt"), fnv1a64(b"newer a"), "{kind:?}: an older file was replaced: {evs:?}");
+        assert_eq!(root.hash("B/X/b.txt"), fnv1a64(b"older b"), "{kind:?}: the one held open was not");
+        assert_eq!(root.hash("B/y.txt"), fnv1a64(b"y"), "{kind:?}");
+        let rec = record(op, &evs);
+        assert!(rec.replaced >= 1 && end.replaced == rec.replaced, "{kind:?}: {end:?} {evs:?}");
+        assert_eq!(check(&rec, &OsFs), Err((Refusal::Replaced, rec.replaced.to_string().into())), "{kind:?}");
+    }
+}
+
+/// A clash whose older file is held open by another program fails and leaves that file as it was: nothing was
+/// replaced, so the new file pasted beside it can still be undone.
+#[test]
+fn a_clash_that_failed_and_left_the_older_file_as_it_was_replaced_nothing() {
+    for (op, kind) in [(62, OpKind::Copy), (64, OpKind::Move)] {
+        let root = TempRoot::new(&format!("undo_clash_held_{op}"));
+        root.file("A/new.txt", b"new");
+        root.file("A/Note.txt", b"newer");
+        root.file("B/Note.txt", b"older");
+        let held = hold(&root, "B/Note.txt");
+        let items = vec![wp(&root.at("A/new.txt")), wp(&root.at("A/Note.txt"))];
+        let (end, evs) = run_in(op, job(kind, items, Some(wp(&root.at("B"))), Conflicts::ReplaceAll), &[&root]);
+        drop(held);
+        assert_eq!(root.hash("B/Note.txt"), fnv1a64(b"older"), "{kind:?}: the older file is as it was: {evs:?}");
+        assert_eq!(root.hash("B/new.txt"), fnv1a64(b"new"), "{kind:?}");
+        assert!(end.failed >= 1, "{kind:?}: the clash failed: {end:?} {evs:?}");
+        let rec = record(op, &evs);
+        assert_eq!((rec.replaced, end.replaced), (0, 0), "{kind:?}: {evs:?}");
+        assert!(check(&rec, &OsFs).is_ok(), "{kind:?}: the new file can be undone");
+    }
+}
+
+/// A paste cancelled after its first item: the sink refuses the next item's Pre, so the engine never reaches the
+/// folder of the same name there (the cancel test of the runner measured it), and nothing was replaced.
+#[test]
+fn a_paste_cancelled_before_a_clash_replaced_nothing() {
+    use std::sync::atomic::Ordering;
+    for (op, kind) in [(66, OpKind::Copy), (68, OpKind::Move)] {
+        let root = TempRoot::new(&format!("undo_cancel_clash_{op}"));
+        root.file("A/y.txt", b"y");
+        root.file("A/X/img1.jpg", b"newer");
+        root.file("B/X/img1.jpg", b"older");
+        let items = vec![wp(&root.at("A/y.txt")), wp(&root.at("A/X"))];
+        let (mut c, rx) = ctx(&[&root]);
+        let cancel = c.cancel.clone();
+        c.hook_post = Some(Arc::new(move |_, i| {
+            if i == 0 {
+                cancel.store(true, Ordering::Release);
+            }
+        }));
+        let end = run(OpId(op), job(kind, items, Some(wp(&root.at("B"))), Conflicts::ReplaceAll), &c);
+        let evs: Vec<OpEvt> = rx.try_iter().collect();
+        assert_eq!(end.result, OpResult::Cancelled, "{kind:?}: {evs:?}");
+        assert_eq!(root.hash("B/X/img1.jpg"), fnv1a64(b"older"), "{kind:?}: the folder there is untouched");
+        let rec = record(op, &evs);
+        assert_eq!((rec.replaced, end.replaced, end.items), (0, 0, 1), "{kind:?}: {evs:?}");
+        assert!(check(&rec, &OsFs).is_ok(), "{kind:?}");
+    }
+}
+
+/// What Windows reports as the item it made may name it in another form than the destination the pre-flight expected
+/// (its 8.3 path beyond MAX_PATH, its path through a junction): the same item took the destination's place, so it
+/// counts as replaced. "Kept beside it" needs evidence: the engine's code, or a different item still at the
+/// destination.
+#[test]
+fn a_landing_is_kept_beside_only_on_evidence() {
+    let root = TempRoot::new("undo_landing_forms");
+    let ok = HRESULT(0);
+    let dst = wp(&root.file("B/Older notes of the week.txt", b"older"));
+    let folder = wp(&root.dir("B/Folder with a long name"));
+    root.junction("J", &root.at("B"));
+    let through = wp(&root.at("J/Older notes of the week.txt"));
+    assert_eq!(landing(Pre::File, Some(&dst), &through, ok), Landing::Replaced, "the same file through a junction");
+    let merged = wp(&root.at("J/Folder with a long name"));
+    assert_eq!(landing(Pre::Dir, Some(&folder), &merged, ok), Landing::Replaced, "the same folder through a junction");
+    match (short_form(&dst), short_form(&folder)) {
+        (Some(file), Some(dir)) => {
+            assert_eq!(landing(Pre::File, Some(&dst), &file, ok), Landing::Replaced, "its 8.3 form: {file:?}");
+            assert_eq!(landing(Pre::Dir, Some(&folder), &dir, ok), Landing::Replaced, "a merge, 8.3: {dir:?}");
+        }
+        _ => eprintln!("this volume keeps no 8.3 names: the short forms are not tried"),
+    }
+    // Kept beside it: a different item, the older one still in its place.
+    let kept = wp(&root.file("B/Older notes of the week (2).txt", b"newer"));
+    assert_eq!(landing(Pre::File, Some(&dst), &kept, ok), Landing::KeptBoth);
+    // Nothing on disk to tell them apart: replaced (the undo refuses rather than take what the paste did not make).
+    let gone = wp(&root.at("B/never made.txt"));
+    assert_eq!(landing(Pre::File, Some(&dst), &gone, ok), Landing::Replaced, "the reported item is not there");
+    assert_eq!(landing(Pre::File, Some(&gone), &kept, ok), Landing::Replaced, "the destination is not there");
+    assert_eq!(landing(Pre::Dir, None, &kept, ok), Landing::Replaced, "no destination known");
+    // The engine's own codes are evidence enough.
+    assert_eq!(landing(Pre::File, Some(&dst), &gone, HRESULT(0x0027_000C)), Landing::KeptBoth, "KEEP_BOTH");
+    assert_eq!(landing(Pre::File, Some(&dst), &gone, HRESULT(0x0027_000E)), Landing::KeptBoth, "COLLISIONRESOLVED");
+    assert_eq!(landing(Pre::Absent, Some(&dst), &dst, ok), Landing::New, "nothing was there");
+}
+
+#[test]
+#[ignore = "disposable: CI files-disposable job only"]
+fn disposable_undo_keep_both_copy_recycles_the_copy_alone() {
+    common::disposable();
+    let root = TempRoot::new("undo_disp_keep_both");
+    let src = wp(&root.file("A/Note.txt", b"newer"));
+    root.file("B/Note.txt", b"older");
+    let (c, rx) = keep_both_ctx(&root);
+    run(OpId(45), job(OpKind::Copy, vec![src], Some(wp(&root.at("B"))), Conflicts::AskSystem), &c);
+    let evs: Vec<OpEvt> = rx.try_iter().collect();
+    let rec = record(45, &evs);
+    assert_eq!(check(&rec, &OsFs), Ok(UndoKind::RecycleCopies), "{evs:?}");
+    let (end, evs) = run_plan(46, plan(OpId(46), &rec), &[&root]);
+    assert_eq!(end.result, OpResult::Done, "{evs:?}");
+    assert_eq!(changed(&evs, ChangeKind::Recycled), 1, "the kept copy went to the bin: {evs:?}");
+    assert_eq!(root.hash_tree("B").len(), 1, "only the older file is left: {:?}", root.hash_tree("B"));
+    assert_eq!(root.hash("B/Note.txt"), fnv1a64(b"older"));
+    assert_eq!(root.hash("A/Note.txt"), fnv1a64(b"newer"), "the source is untouched");
 }

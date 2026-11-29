@@ -357,7 +357,7 @@ pub fn home_paint(s: &FilesScreen, cx: &mut PaintCx) {
             }
         }
         for (i, it) in h.items.iter().enumerate() {
-            if !cx.visible(it.rect) {
+            if !cx.visible_ringed(it.rect) {
                 continue;
             }
             let id = h.node(i);

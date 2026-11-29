@@ -44,7 +44,10 @@ pub(crate) enum Input {
 pub(crate) enum Effect {
     Damage(RectP),
     Redraw,
+    /// A relayout and a repaint of the whole client (EventCx::relayout).
     Relayout,
+    /// A relayout that repaints nothing (EventCx::relayout_nodes): the caller damaged or scrolled what it changed.
+    RelayoutNodes,
     SetFocus(NodeId),
     Capture,
     Release,
@@ -184,11 +187,34 @@ impl Dispatcher {
         r.inset(-g, -g)
     }
 
+    /// The halo of a node of the frame: what its ring and hover fade can paint.
+    pub(crate) fn node_halo(&self, id: NodeId, env: &Env<'_>) -> Option<RectP> {
+        Some(self.halo(self.node_reach(id)?, env))
+    }
+
+    /// What a node's ring and hover fade can change, before the halo: its rect, and its parent's when a ring is drawn
+    /// around the parent (it comes and goes with the node's focus) or the parent lights with the node's hover. The
+    /// frame clock repaints it while the node's fade runs.
+    pub(crate) fn node_reach(&self, id: NodeId) -> Option<RectP> {
+        let n = self.frame.get(id)?;
+        let with_parent =
+            n.flags.contains(NodeFlags::RING_AROUND_PARENT) || n.flags.contains(NodeFlags::HOT_PAINTS_PARENT);
+        let group = n.parent.filter(|_| with_parent).and_then(|p| self.frame.get(p));
+        Some(group.map_or(n.rect, |g| n.rect.union(g.rect)))
+    }
+
     fn damage_node(&mut self, id: Option<NodeId>, env: &Env<'_>) {
-        if let Some(r) = id.and_then(|i| self.frame.get(i)).map(|n| n.rect) {
-            let r = self.halo(r, env);
-            self.effects.push(Effect::Damage(r));
-        }
+        let Some(r) = id.and_then(|i| self.node_halo(i, env)) else { return };
+        self.effects.push(Effect::Damage(r));
+    }
+
+    /// What is painted over the screen's content after the last layout: the sheets (dialog nodes) and the toasts. A
+    /// retained scroll whose viewport meets one repaints the viewport instead of moving their pixels with the content.
+    pub(crate) fn covers(&self) -> Vec<RectP> {
+        let mut v: Vec<RectP> = self.frame.iter().filter(|n| n.role == Role::Dialog).map(|n| n.rect).collect();
+        v.push(self.toasts.area());
+        v.retain(|r| !r.is_empty());
+        v
     }
 
     /// Changes the hot node: damages the old and the new one and starts the hover fade of flagged nodes (DUR_FAST in,
@@ -265,12 +291,14 @@ impl Dispatcher {
                 match press {
                     Some(p) if p.dragging => {
                         let end = Event::DragEnd { pos, mods, cancelled: false };
-                        reply = merge(reply, self.deliver(screen, env, res, clipboard, target, &end).0);
+                        let next = self.deliver(screen, env, res, clipboard, target, &end).0;
+                        reply = merge(&mut self.effects, reply, next);
                     }
                     _ if pressed.is_some() && pressed == up_hit => {
                         let clicks = press.map_or(1, |p| p.clicks);
                         let click = Event::Click { pos, button, clicks, mods };
-                        reply = merge(reply, self.deliver(screen, env, res, clipboard, pressed, &click).0);
+                        let next = self.deliver(screen, env, res, clipboard, pressed, &click).0;
+                        reply = merge(&mut self.effects, reply, next);
                     }
                     _ => {}
                 }
@@ -305,9 +333,12 @@ impl Dispatcher {
                     tooltip::on_input(&mut self.tips, TipInput::Deactivate, &mut self.effects);
                 }
                 self.state.window_active = on;
-                self.damage_node(self.state.focused, &env);
+                // What a window shows follows its activation beyond the focus ring (the selected rows and the current
+                // entry turn grey while it is inactive): the whole client is repainted, which is rare.
+                self.effects.push(Effect::Redraw);
                 let ev = Event::WindowActive(on);
-                merge(closed, self.deliver(screen, env, res, clipboard, self.state.focused, &ev).0)
+                let next = self.deliver(screen, env, res, clipboard, self.state.focused, &ev).0;
+                merge(&mut self.effects, closed, next)
             }
             Input::Close => self.deliver(screen, env, res, clipboard, None, &Event::CloseRequested).0,
             Input::Timer(id) => {
@@ -359,13 +390,14 @@ impl Dispatcher {
             let thr = i64::from(env.scale.px(env.tokens.size.drag_threshold));
             let (dx, dy) = (i64::from(pos.x - p.origin.x), i64::from(pos.y - p.origin.y));
             if p.dragging {
-                reply =
-                    merge(reply, self.deliver(screen, env, res, clipboard, target, &Event::DragMove { pos, mods }).0);
+                let next = self.deliver(screen, env, res, clipboard, target, &Event::DragMove { pos, mods }).0;
+                reply = merge(&mut self.effects, reply, next);
             } else if dx * dx + dy * dy >= thr * thr {
                 p.dragging = true;
                 self.state.press = Some(p);
                 let start = Event::DragStart { origin: p.origin, pos, button: p.button, mods };
-                reply = merge(reply, self.deliver(screen, env, res, clipboard, target, &start).0);
+                let next = self.deliver(screen, env, res, clipboard, target, &start).0;
+                reply = merge(&mut self.effects, reply, next);
             }
         }
         reply
@@ -559,7 +591,8 @@ impl Dispatcher {
         let mut reply = Reply::None;
         for (target, ev) in menu::take_events(&mut self.menus) {
             let target = target.or(self.state.focused);
-            reply = merge(reply, self.deliver(screen, env, res, clipboard, target, &ev).0);
+            let next = self.deliver(screen, env, res, clipboard, target, &ev).0;
+            reply = merge(&mut self.effects, reply, next);
         }
         reply
     }
@@ -587,17 +620,31 @@ impl Dispatcher {
         let from = self.state.focused;
         self.damage_node(from, &env);
         if from.is_some() {
-            self.deliver(screen, env, res, clipboard, from, &Event::FocusOut);
+            let reply = self.deliver(screen, env, res, clipboard, from, &Event::FocusOut).0;
+            self.reply_later(reply);
         }
         self.state.focused = to;
         self.damage_node(to, &env);
         if to.is_some() {
-            self.deliver(screen, env, res, clipboard, to, &Event::FocusIn(reason));
+            let reply = self.deliver(screen, env, res, clipboard, to, &Event::FocusIn(reason)).0;
+            self.reply_later(reply);
         }
         self.effects.push(Effect::FocusChanged(to));
         // The tip of the focused target comes after the delay while the ring shows; a tip of the previous focus goes.
         let node = if self.state.focus_visible { to.and_then(|t| self.frame.get(t)).cloned() } else { None };
         tooltip::on_focus(&mut self.tips, node.as_ref(), env.now_ms, &mut self.effects);
+    }
+
+    /// The reply to an event sent while the focus moves (FocusOut, FocusIn) has no caller to go back to: what it asks
+    /// for goes to the effects, so a screen that tells the window by that reply is heard.
+    fn reply_later(&mut self, r: Reply) {
+        match r {
+            Reply::None => {}
+            Reply::Damage(rect) => self.effects.push(Effect::Damage(rect)),
+            Reply::Redraw => self.effects.push(Effect::Redraw),
+            Reply::Relayout => self.effects.push(Effect::Relayout),
+            Reply::Close => self.effects.push(Effect::CloseWindow),
+        }
     }
 
     /// One event to the screen with `target`; returns its reply and whether a widget consumed it.
@@ -616,12 +663,18 @@ impl Dispatcher {
     }
 }
 
-/// The first reply that asks for something.
-fn merge(a: Reply, b: Reply) -> Reply {
-    if a == Reply::None {
-        b
-    } else {
-        a
+/// Two replies of one input, neither lost: the one that asks for more is returned (Close, then Relayout, which repaints
+/// everything, then Redraw); a Damage it does not cover goes to the effects.
+fn merge(fx: &mut Vec<Effect>, a: Reply, b: Reply) -> Reply {
+    match (a, b) {
+        (Reply::None, x) | (x, Reply::None) => x,
+        (Reply::Close, _) | (_, Reply::Close) => Reply::Close,
+        (Reply::Relayout, _) | (_, Reply::Relayout) => Reply::Relayout,
+        (Reply::Redraw, _) | (_, Reply::Redraw) => Reply::Redraw,
+        (Reply::Damage(r), x) => {
+            fx.push(Effect::Damage(r));
+            x
+        }
     }
 }
 
@@ -954,6 +1007,20 @@ mod tests {
         h.advance(200);
         assert!(h.is_idle());
         assert_eq!(h.dispatcher().anim.value(fade, 445), Some(0.0));
+    }
+
+    #[test]
+    fn two_replies_of_one_input_are_both_kept() {
+        let (a, b) = (RectP::wh(1, 2, 3, 4), RectP::wh(50, 60, 7, 8));
+        let mut fx = Vec::new();
+        assert_eq!(merge(&mut fx, Reply::Damage(a), Reply::Relayout), Reply::Relayout, "a relayout repaints all");
+        assert_eq!(merge(&mut fx, Reply::Relayout, Reply::Redraw), Reply::Relayout, "not lost to a later redraw");
+        assert_eq!(merge(&mut fx, Reply::Redraw, Reply::Damage(a)), Reply::Redraw);
+        assert_eq!(merge(&mut fx, Reply::None, Reply::Damage(b)), Reply::Damage(b));
+        assert_eq!(merge(&mut fx, Reply::Close, Reply::Relayout), Reply::Close);
+        assert!(fx.is_empty());
+        assert_eq!(merge(&mut fx, Reply::Damage(a), Reply::Damage(b)), Reply::Damage(b));
+        assert_eq!(fx, [Effect::Damage(a)], "the first rect goes to the effects");
     }
 
     #[test]

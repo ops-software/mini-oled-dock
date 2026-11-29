@@ -19,6 +19,7 @@ pub mod icons;
 pub mod paste;
 pub mod places;
 pub mod search;
+pub mod undo;
 
 use std::path::Path;
 
@@ -70,6 +71,7 @@ pub fn scenes() -> Vec<Scene> {
         search::scenes,
         details_pane::scenes,
         paste::scenes,
+        undo::scenes,
     ] {
         all.extend(part());
     }

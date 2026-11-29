@@ -95,7 +95,7 @@ fn open_sheet(name: &str) -> (Harness<TasksScreen>, Arc<RecordingLauncher>) {
 }
 
 #[test]
-fn the_button_and_ctrl_n_open_the_sheet_on_processes_only() {
+fn the_button_is_on_processes_and_ctrl_n_opens_the_sheet_on_details_too() {
     let (mut h, _) = open_with("run_head", PreviewLang::En, 96);
     h.render();
     let b = h.screen().chrome().run_button_rect();
@@ -113,7 +113,11 @@ fn the_button_and_ctrl_n_open_the_sheet_on_processes_only() {
     h.render();
     assert!(h.screen().chrome().run_button_rect().is_empty(), "no button on Details");
     h.key("Ctrl+N");
-    assert!(!run(&h).is_open(), "Ctrl+N does nothing there");
+    assert!(run(&h).is_open(), "Ctrl+N opens the sheet there too");
+    h.key("Esc");
+    h.key("Ctrl+2");
+    h.key("Ctrl+N");
+    assert!(!run(&h).is_open(), "and does nothing on Performance, which has no list");
 }
 
 #[test]

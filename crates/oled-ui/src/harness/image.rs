@@ -3,6 +3,7 @@
 use crate::geom::RectP;
 
 /// A rendered window: w x h premultiplied 0xAARRGGBB pixels and the rects text was drawn in.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     pub w: u32,
     pub h: u32,
