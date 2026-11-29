@@ -181,7 +181,7 @@ pub fn may_change_dir(dir: &WidePath) -> bool {
 
 /// A Custom row; `why` is the reason it is disabled (None: enabled).
 #[allow(clippy::too_many_arguments)]
-fn item(
+pub(crate) fn item(
     s: &FilesScreen,
     id: u32,
     label: Text,
@@ -338,7 +338,8 @@ pub fn more_items(s: &FilesScreen) -> Vec<MenuItem> {
     let lang = s.shared.lang.get();
     let (undo, redo) = {
         let u = s.shared.undo.borrow();
-        (u.label(lang), u.redo_label(lang))
+        let at = s.tabs.active().nav.location();
+        (u.label_at(lang, at), u.redo_label_at(lang, at))
     };
     let state = avail(s);
     let undo_label: Text = undo.unwrap_or_else(|| t(k::FILES_MORE_UNDO_PLAIN, lang));

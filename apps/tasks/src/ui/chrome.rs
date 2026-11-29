@@ -188,20 +188,25 @@ impl Chrome {
         cx.relayout();
     }
 
-    /// The lists' totals changed.
+    /// The lists' totals changed (at most every sample): the head's count and the status line say them, and only they
+    /// are repainted.
     pub fn set_totals(&mut self, cx: &mut EventCx, totals: Totals) {
         if self.totals == totals {
             return;
         }
         self.totals = totals;
-        cx.relayout();
+        cx.relayout_nodes();
+        cx.damage(self.head.rect());
+        cx.damage(self.line.rect);
     }
 
     /// The order is held (the status line says so).
     pub fn set_held(&mut self, cx: &mut EventCx, held: bool) {
         if self.held != held {
             self.held = held;
-            cx.relayout();
+            // Only the status line says it: its parts are laid out again and only it is repainted.
+            cx.relayout_nodes();
+            cx.damage(self.line.rect);
         }
     }
 

@@ -29,6 +29,10 @@ pub use placement::{Placement, PlacementKey, PlacementStore};
 pub use proxy::Proxy;
 pub use run::{EventLoop, LoopCx, LoopStats, Show};
 
+/// True when the kit is built with its UI Automation bridge (the a11y feature): each window then serves its tree to a
+/// client; without it WM_GETOBJECT gets only the bare window. An app turns it on through its own a11y feature.
+pub const SERVES_UI_AUTOMATION: bool = cfg!(feature = "a11y"); // lint: not UI
+
 /// An app's id: "tasks", "files", "gallery" (X11 names).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppId(pub &'static str);

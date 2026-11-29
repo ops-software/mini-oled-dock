@@ -345,7 +345,7 @@ fn icons_come_from_the_art_and_the_tables_own_icon_table() {
     assert!(t.set_icon(IconKey::Class(b"pdf".to_vec().into()), 2, px(5)));
     assert!(t.set_icon(IconKey::Class(b"exe".to_vec().into()), 2, px(6)));
     let (g, b) = (icon(&t, "readme"), icon(&t, "c.bin"));
-    assert_eq!(g, Some(IconRef(0)), "the class icon of no extension");
+    assert_eq!(art(&t, "readme"), Some(Art::FileGeneric), "no extension: the generic page, never its class icon");
     assert!(b.is_some() && b != g, "a class icon of its own, found by the lower-case extension");
     assert_eq!(art(&t, "c.bin"), None);
     let bmp = t.icon(b.unwrap(), 16).expect("filled slot");

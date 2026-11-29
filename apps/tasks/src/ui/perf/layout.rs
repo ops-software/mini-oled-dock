@@ -97,12 +97,14 @@ pub struct Geo {
     pub content_h: i64,
 }
 
-/// The widths that decide the layout: the spec line, the hero's label, and each stat's label and value.
+/// The widths that decide the layout: the spec line, the hero's figure (its label follows it) and label, and each
+/// stat's label and value.
 pub fn signature(eng: &mut dyn TextEngine, scale: Scale, ts: f32, p: &Page) -> Vec<i32> {
     let cap = eng.font(TypeRole::Caption, None, scale, ts);
     let strong = eng.font(TypeRole::BodyStrong, None, scale, ts);
     let body = eng.font(TypeRole::Body, None, scale, ts);
-    let mut out = vec![eng.width(&p.spec, cap), eng.width(&p.hero_label, body)];
+    let display = eng.font(TypeRole::Display, None, scale, ts);
+    let mut out = vec![eng.width(&p.spec, cap), eng.width(&p.hero, display), eng.width(&p.hero_label, body)];
     for s in &p.stats {
         out.push(eng.width(&s.label, cap).max(eng.width(&s.value, strong)));
     }

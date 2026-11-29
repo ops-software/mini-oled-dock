@@ -1,6 +1,6 @@
 [package]
 name = "files"
-version = "1.9.0"
+version = "1.9.1"
 edition = "2021"
 rust-version = "1.87"
 description = "The files app of the suite: its engine roles (ops host, shell host) and, later, its window."
@@ -25,7 +25,10 @@ path = "examples/files_faultext/lib.rs"
 crate-type = ["cdylib"]
 
 [features]
-default = []
+default = ["a11y"]
+# The AccessKit bridge of the kit (UI Automation for Narrator), as in tasks.exe: without it the window and its menus
+# answer a client with the bare window. The dock's build stays without it.
+a11y = ["oled-ui/a11y"]
 
 [dependencies]
 oled-trust = { workspace = true }

@@ -121,9 +121,17 @@ pub struct ActionState {
     close_armed: Option<u64>,
     /// The processes this session put in efficiency mode, as far as the screen has been told (the Status column).
     eco: std::collections::HashSet<ProcKey>,
+    /// The rows are the flat Details list: a process that owns a window and responds has Close, as its group has on
+    /// Processes.
+    flat: bool,
 }
 
 impl ActionState {
+    /// The page shows the flat Details list (true) or not.
+    pub fn set_flat(&mut self, on: bool) {
+        self.flat = on;
+    }
+
     /// Fixes the shell, own process and session the guard is built against (scenes and tests); the system is then
     /// never probed: every process counts as alive as displayed and terminable, except the fixture's limited keys.
     pub fn set_env(&mut self, e: HostEnv) {
@@ -256,6 +264,14 @@ pub fn row_verb(st: &ActionState, v: &View, r: &RowEntry) -> Option<RowVerb> {
     let verb = verb_of(r, g)?;
     match (r.section, r.kind) {
         (None, RowKind::Proc(p)) if part_of_windows(v, p, st.env().session) => Some(RowVerb::EndTask),
+        (None, RowKind::Proc(p)) if st.flat && verb == RowVerb::End => {
+            let (mut windows, mut hung) = (0, 0);
+            for w in v.frame().windows.iter().filter(|w| w.owner == p) {
+                windows += 1;
+                hung += u32::from(w.hung);
+            }
+            Some(if windows > 0 && hung == 0 { RowVerb::Close } else { verb })
+        }
         _ => Some(verb),
     }
 }

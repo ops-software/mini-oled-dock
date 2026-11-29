@@ -7,7 +7,7 @@ use crate::event::{Event, MouseButton, TimerId, WheelDelta};
 use crate::geom::{RectP, Scale};
 use crate::node::{Node, NodeId, NodeValue, Role, WidgetId};
 use crate::screen::Widget;
-use crate::scroll::{ScrollModel, SCROLLBAR_ALPHA_HOT, SCROLLBAR_HIDE_MS};
+use crate::scroll::{ScrollModel, SCROLLBAR_ALPHA, SCROLLBAR_ALPHA_HOT, SCROLLBAR_HIDE_MS};
 use windows::Win32::Foundation::RECT;
 
 /// What a scrollbar tells its screen: the new offset, px.
@@ -29,8 +29,11 @@ pub struct ScrollBar {
     scale: Scale,
     /// The last time a layout or an event told.
     now: u64,
-    /// No interaction since the bar became scrollable: nothing is drawn (no timer could hide it again).
+    /// No interaction since the bar became scrollable, or the hide timer fired: nothing is drawn.
     quiet: bool,
+    /// When show() last armed the hide timer: the bar is drawn until it fires (or would have, for a timer that went to
+    /// a page not shown), so every paint before that draws the same bar.
+    hide_at: u64,
     /// The thumb is held.
     dragging: bool,
 }
@@ -46,6 +49,7 @@ impl ScrollBar {
             scale: Scale { dpi: 96 },
             now: 0,
             quiet: true,
+            hide_at: 0,
             dragging: false,
         }
     }
@@ -83,6 +87,7 @@ impl ScrollBar {
         self.now = cx.now_ms();
         self.quiet = false;
         self.model.by(0, self.now);
+        self.hide_at = self.now + SCROLLBAR_HIDE_MS + 16;
         cx.set_timer(TimerId::kit(self.id, 0), (SCROLLBAR_HIDE_MS + 16) as u32);
         cx.damage(self.zone());
     }
@@ -171,10 +176,10 @@ impl Widget for ScrollBar {
             // The model's thumb at its resting width, widened to the hot one on the same right edge.
             let t: RectP = self.model.thumb().into();
             Some((RectP { l: t.r - cx.px(cx.tokens().size.scrollbar_hot_w), ..t }, SCROLLBAR_ALPHA_HOT))
-        } else if self.quiet {
+        } else if self.quiet || cx.now_ms() >= self.hide_at {
             None
         } else {
-            self.model.paint_rect(cx.now_ms()).map(|(r, a)| (r.into(), a))
+            Some((self.model.thumb().into(), SCROLLBAR_ALPHA))
         };
         if let Some((r, a)) = thumb {
             let ink = cx.tokens().color.scrollbar;
@@ -188,6 +193,7 @@ impl Widget for ScrollBar {
         if let Event::Timer(t) = ev {
             if *t == TimerId::kit(self.id, 0) {
                 // A drag in progress outlives the timer: only PointerUp or DragEnd ends it.
+                self.quiet = true;
                 cx.damage(self.zone());
             }
             return None;

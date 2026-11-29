@@ -75,7 +75,7 @@
 "tasks.view.grouped" = "Gruppi"
 "tasks.view.tree" = "Albero"
 "tasks.view.list" = "Elenco"
-"tasks.search.placeholder" = "Cerca per nome, editore o PID"
+"tasks.search.placeholder" = "Cerca processi"
 "tasks.search.label" = "Cerca processi"
 "tasks.search.icon_tip" = "Cerca"
 "tasks.search.count" = "{n} di {total}"

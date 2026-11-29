@@ -126,10 +126,13 @@ impl Tabs {
         !self.closed.is_empty()
     }
 
-    /// The shown tab is about to become a background one: it is the most recently active of them.
+    /// The shown tab is about to become a background one: it is the most recently active of them, and a wheel scroll
+    /// of its list ends where it was going (every tab's table has the same id: its frames would reach the next one).
     fn stamp(&mut self) {
         self.clock += 1;
-        self.tabs[self.selected].used = self.clock;
+        let t = &mut self.tabs[self.selected];
+        t.used = self.clock;
+        t.table.settle_scroll();
     }
 
     /// Activates the right neighbour, else the left; None when it was the last (it stays).

@@ -15,6 +15,7 @@ use files_engine::listing::WidePath;
 use files_engine::ops::classify::{NoBin, Recyclability};
 use files_engine::ops_client::{OpsError, OpsEvent, UndoRecord};
 use files_engine::ops_ui::{self, MutReq};
+use files_engine::status::{self, NoticeAct};
 use files_engine::undo::{UndoEntry, UndoStack, UNDO_CAP};
 use files_engine::window::{FilesScreen, Shared, WinKind, WinRec};
 use oled_trust::frame::files::{
@@ -32,6 +33,8 @@ fn wp(s: &str) -> WidePath {
 enum Op {
     Req(MutReq),
     Select(Vec<&'static str>),
+    /// What a click on the status notice's button runs.
+    Act(NoticeAct),
 }
 
 struct Wrap(FilesScreen);
@@ -62,6 +65,9 @@ impl Screen for Wrap {
                             }
                         }
                         t.table.set_selection(cx, Selection::Keys(keys));
+                    }
+                    Op::Act(a) => {
+                        status::on_notice_action(&mut self.0, cx, a);
                     }
                 }
                 Reply::Relayout
@@ -95,6 +101,10 @@ fn listing() -> files_engine::listing::Batch {
 }
 
 fn screen_for(shared: &Rc<Shared>, f: &Fakes, win: u32, dir: &WidePath) -> Harness<Wrap> {
+    screen_sized(shared, f, win, dir, 800)
+}
+
+fn screen_sized(shared: &Rc<Shared>, f: &Fakes, win: u32, dir: &WidePath, width: i32) -> Harness<Wrap> {
     f.enumr.queue(dir, listing());
     shared.windows.borrow_mut().push(WinRec {
         win,
@@ -105,7 +115,7 @@ fn screen_for(shared: &Rc<Shared>, f: &Fakes, win: u32, dir: &WidePath) -> Harne
     });
     let tab = shared.new_tab();
     let screen = FilesScreen::new(Rc::clone(shared), win, Location::Fs(dir.clone()), None, tab);
-    let mut h = Harness::new(Wrap(screen), SizeL { w: 800, h: 500 }, 96, Tokens::oled());
+    let mut h = Harness::new(Wrap(screen), SizeL { w: width, h: 500 }, 96, Tokens::oled());
     h.render();
     f.pump(&mut h, win);
     h.render();
@@ -113,13 +123,17 @@ fn screen_for(shared: &Rc<Shared>, f: &Fakes, win: u32, dir: &WidePath) -> Harne
 }
 
 fn in_root(tag: &str) -> Win {
+    in_root_sized(tag, 800)
+}
+
+fn in_root_sized(tag: &str, width: i32) -> Win {
     let root = TempRoot::new(tag);
     let dir = wp(&root.path().to_string_lossy());
     let f = Fakes::new();
     let shared = f.shared(UiLang::EN);
     *shared.fmt.borrow_mut() = Rc::new(Fmt::fixed_en());
     assert_eq!(shared.new_win(), 1);
-    let h = screen_for(&shared, &f, 1, &dir);
+    let h = screen_sized(&shared, &f, 1, &dir, width);
     Win { f, shared, h, dir, _root: root }
 }
 
@@ -261,9 +275,10 @@ fn refusal_texts() {
     let mut w = in_root("undo_refusals");
     w.key("Ctrl+Z");
     assert!(w.has_label("Nothing to undo"), "{}", w.h.a11y_dump());
-    let cases: [(Refusal, &str, u32, &str); 3] = [
+    let cases: [(Refusal, &str, u32, &str); 4] = [
         (Refusal::Changed, "b-notes.txt", 0, "Can't undo: b-notes.txt changed since"),
         (Refusal::Replaced, "", 3, "Can't undo: 3 items replaced older files"),
+        (Refusal::Replaced, "", 1, "Can't undo: 1 item replaced an older file"),
         (Refusal::NotEmpty, "plans", 0, "Can't undo: plans isn't empty any more"),
     ];
     for (i, (why, detail, replaced, text)) in cases.into_iter().enumerate() {
@@ -416,7 +431,11 @@ fn refused_redo_leaves_no_mark() {
     w.shared.ops.borrow_mut().set_facts(Arc::new(|items: &[(WidePath, u64)]| {
         items.iter().map(|(p, _)| (p.clone(), Recyclability::No(NoBin::Disabled))).collect()
     }));
+    // The items lie in another folder: Ctrl+Y stops there, and the notice's button goes on.
     w.key("Ctrl+Y");
+    w.pump();
+    assert!(!bar::bar_of(&w.h.screen().0).is_open(), "nothing is done again out of sight");
+    w.h.send(Box::new(Op::Act(NoticeAct::Redo(OpId(8)))));
     w.pump();
     assert!(bar::bar_of(&w.h.screen().0).is_open());
     w.f.ops.set_fail(Some(OpsError::Refused(Refusal::Root)));
@@ -470,4 +489,155 @@ fn shared_across_windows() {
     let r = w.shared.ops.borrow().row(OpId(2)).map(|r| r.win);
     assert_eq!(r, Some(2), "the undo belongs to the window that asked");
     drop(c2);
+}
+
+/// A paste that replaced an older file cannot be undone: the notice that says so is read whole, even in a narrow
+/// window where the chip of the finished paste stands in the middle of the line.
+#[test]
+fn a_refused_undo_is_read_whole_beside_the_chip() {
+    let mut w = in_root_sized("undo_whole", 600);
+    rename_a_to_b(&mut w);
+    let rec = UndoRecord {
+        of: OpId(1),
+        kind: UndoKind::RenameBack,
+        replaced: 1,
+        entries: vec![entry(w.path("a-notes.txt"), w.path("b-notes.txt"))],
+    };
+    w.emit(OpsEvent::Undo(rec));
+    w.emit(done(1, Some(UndoKind::RenameBack)));
+    w.pump();
+    assert!(ops_ui::flyout_of(&w.h.screen().0).chip().is_some(), "the finished rename is held in the chip");
+    w.key("Ctrl+Z");
+    w.emit(OpsEvent::Evt(OpEvt::Refused { op: OpId(2), why: Refusal::Replaced, detail: "1".into() }));
+    w.pump();
+    assert!(w.has_label("Can't undo: 1 item replaced an older file"), "{}", w.h.a11y_dump());
+    let s = &w.h.screen().0;
+    let placed = s.status().placed();
+    assert!(placed.notice_whole, "the notice is laid out whole: {placed:?}");
+    if let Some(back) = ops_ui::flyout_of(s).chip_back() {
+        assert!(back.l >= placed.notice.r, "the chip stands clear of the notice: {back:?} {placed:?}");
+    }
+}
+
+/// Ctrl+Z never reaches a change in a folder that is not on screen: it stops there, and the notice names the change
+/// and its folder, with a button that undoes it there.
+#[test]
+fn ctrl_z_stops_at_the_folder_on_screen_and_says_where_the_last_change_is() {
+    let mut w = in_root("undo_elsewhere");
+    let sub = w.path("sub");
+    let name = |n: &str| sub.join(&n.encode_utf16().collect::<Vec<u16>>()).unwrap();
+    let (from, to) = (name("a.txt"), name("b.txt"));
+    w.req(MutReq::Rename { item: from.clone(), to: "b.txt".into() });
+    let rec = UndoRecord { of: OpId(1), kind: UndoKind::RenameBack, replaced: 0, entries: vec![entry(from, to)] };
+    w.emit(OpsEvent::Undo(rec));
+    w.emit(done(1, Some(UndoKind::RenameBack)));
+    w.pump();
+    assert_eq!(w.undo_len(), 1);
+    let before = w.calls().len();
+    w.key("Ctrl+Z");
+    assert_eq!(w.calls().len(), before, "nothing is undone out of sight: {:?}", w.calls());
+    assert_eq!(w.undo_len(), 1, "the change stays on the stack");
+    assert!(w.has_label("Last change: Rename in sub"), "{}", w.h.a11y_dump());
+    assert!(w.h.a11y_dump().contains("Button \"Undo there\""), "{}", w.h.a11y_dump());
+    // The More menu names the folder too.
+    let more = files_engine::toolmenus::more_items(&w.h.screen().0);
+    let undo_id = files_engine::keys::Cmd::Undo as u32;
+    let label = more.iter().find_map(|i| match i {
+        oled_ui::MenuItem::Custom { id, label, .. } if id.0 == undo_id => Some(label.to_string()),
+        _ => None,
+    });
+    assert_eq!(label.as_deref(), Some("Undo Rename in sub"));
+    // Ctrl+Z again: still nothing.
+    w.key("Ctrl+Z");
+    assert_eq!(w.calls().len(), before);
+    // The notice's button undoes it there.
+    w.h.send(Box::new(Op::Act(NoticeAct::Undo(OpId(1)))));
+    w.h.render();
+    assert_eq!(w.calls().last(), Some(&OpsCall::Undo(OpId(1))));
+    assert_eq!(w.undo_len(), 0);
+    // A change in the folder on screen is undone at once, as before.
+    rename_a_to_b(&mut w);
+    w.renamed(3, "a-notes.txt", "b-notes.txt");
+    w.key("Ctrl+Z");
+    assert_eq!(w.calls().last(), Some(&OpsCall::Undo(OpId(3))));
+}
+
+/// Ctrl+Y and Ctrl+Shift+Z never do a change again out of sight either: the undone change stays on the redo stack, the
+/// notice names it and its folder, with a button that does it again there, and the More menu names the folder.
+#[test]
+fn ctrl_y_stops_at_the_folder_on_screen_and_says_where_the_undone_change_is() {
+    let mut w = in_root("redo_elsewhere");
+    let sub = w.path("sub");
+    let name = |n: &str| sub.join(&n.encode_utf16().collect::<Vec<u16>>()).unwrap();
+    let (from, to) = (name("a.txt"), name("b.txt"));
+    w.req(MutReq::Rename { item: from.clone(), to: "b.txt".into() });
+    let e = entry(from.clone(), to);
+    let rec = UndoRecord { of: OpId(1), kind: UndoKind::RenameBack, replaced: 0, entries: vec![e] };
+    w.emit(OpsEvent::Undo(rec));
+    w.emit(done(1, Some(UndoKind::RenameBack)));
+    w.pump();
+    // Undone there, by the notice's button: the rename goes on the redo stack.
+    w.key("Ctrl+Z");
+    w.h.send(Box::new(Op::Act(NoticeAct::Undo(OpId(1)))));
+    w.h.render();
+    assert_eq!(w.calls().last(), Some(&OpsCall::Undo(OpId(1))));
+    w.emit(done(2, None));
+    w.pump();
+    assert_eq!(w.redo_len(), 1);
+    let before = w.calls().len();
+    for chord in ["Ctrl+Shift+Z", "Ctrl+Y"] {
+        w.key(chord);
+        assert_eq!(w.calls().len(), before, "{chord}: nothing is done again out of sight: {:?}", w.calls());
+        assert_eq!(w.redo_len(), 1, "{chord}: the change stays on the redo stack");
+        assert!(w.has_label("Last undone: Rename in sub"), "{chord}: {}", w.h.a11y_dump());
+        assert!(w.h.a11y_dump().contains("Button \"Redo there\""), "{chord}: {}", w.h.a11y_dump());
+    }
+    // The More menu names the folder too.
+    let more = files_engine::toolmenus::more_items(&w.h.screen().0);
+    let redo_id = files_engine::keys::Cmd::Redo as u32;
+    let label = more.iter().find_map(|i| match i {
+        oled_ui::MenuItem::Custom { id, label, .. } if id.0 == redo_id => Some(label.to_string()),
+        _ => None,
+    });
+    assert_eq!(label.as_deref(), Some("Redo Rename in sub"));
+    // The notice's button does it again there; once taken, the same button does nothing.
+    let op = w.shared.undo.borrow().redo_top().map(|e| e.op).expect("the redo entry");
+    w.h.send(Box::new(Op::Act(NoticeAct::Redo(op))));
+    w.h.render();
+    assert_eq!(w.calls().last(), Some(&OpsCall::Rename(from, "b.txt".into())));
+    assert_eq!(w.redo_len(), 0);
+    w.h.send(Box::new(Op::Act(NoticeAct::Redo(op))));
+    w.h.render();
+    assert_eq!(w.calls().len(), before + 1);
+    // A delete undone in another folder is not done again from here: no bar, no recycle, the notice says where.
+    let gone = name("c.txt");
+    let bin = wp(r"C:\$Recycle.Bin\S-1-5-21-0\$R0003.txt");
+    let rec = UndoRecord {
+        of: OpId(7),
+        kind: UndoKind::RestoreRecycled,
+        replaced: 0,
+        entries: vec![Entry { bin: Some(bin.clone()), ..entry(gone.clone(), bin) }],
+    };
+    w.shared.undo.borrow_mut().push_redo(UndoEntry { op: OpId(7), kind: OpKind::Recycle, record: rec });
+    w.shared.ops.borrow_mut().set_facts(Arc::new(|items: &[(WidePath, u64)]| {
+        items.iter().map(|(p, _)| (p.clone(), Recyclability::Yes)).collect()
+    }));
+    let before = w.calls().len();
+    w.key("Ctrl+Y");
+    w.pump();
+    assert_eq!(w.calls().len(), before, "no recycle out of sight: {:?}", w.calls());
+    assert!(!bar::bar_of(&w.h.screen().0).is_open());
+    assert!(w.has_label("Last undone: Delete in sub"), "{}", w.h.a11y_dump());
+    w.h.send(Box::new(Op::Act(NoticeAct::Redo(OpId(7)))));
+    w.pump();
+    assert_eq!(w.calls().last(), Some(&OpsCall::Recycle(vec![ItemRef::Path(gone)])));
+    // A change in the folder on screen is done again at once, as before.
+    rename_a_to_b(&mut w);
+    w.renamed(5, "a-notes.txt", "b-notes.txt");
+    w.key("Ctrl+Z");
+    assert_eq!(w.calls().last(), Some(&OpsCall::Undo(OpId(5))));
+    w.emit(done(6, None));
+    w.pump();
+    w.key("Ctrl+Y");
+    assert_eq!(w.calls().last(), Some(&OpsCall::Rename(w.path("a-notes.txt"), "b-notes.txt".into())));
 }

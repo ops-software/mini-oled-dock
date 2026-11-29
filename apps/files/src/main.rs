@@ -5,9 +5,12 @@
 use files_engine::exit;
 
 fn main() {
-    // Every role can own a system-drawn menu (the shell host shows the classic one): dark, as the suite always is.
-    oled_sys::darkmenu::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before the first window: a role that owns a surface Windows draws (a menu, a dialog, a file dialog) is dark, as
+    // the suite always is.
+    if owns_system_surface(&role(&args)) {
+        oled_sys::darkmenu::init();
+    }
     std::process::exit(run(&args));
 }
 
@@ -22,6 +25,17 @@ enum Role<'a> {
     TestIpc,
     Usage,
     Window,
+}
+
+/// Whether a role can own anything Windows draws: the window (its caption menu and the file dialogs it opens), the shell
+/// host (the classic context menu and the property sheets) and the operations host (the shell's conflict and
+/// confirmation dialogs). The other roles show nothing: a usage error, the debug test client and the message-only
+/// window of the instance tests.
+fn owns_system_surface(r: &Role<'_>) -> bool {
+    match r {
+        Role::Ops | Role::Shell | Role::Window => true,
+        Role::TestClient(_) | Role::TestIpc | Role::Usage => false,
+    }
 }
 
 fn role(args: &[String]) -> Role<'_> {
@@ -70,6 +84,33 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Every role of files.exe, by what it can show: the three that own a surface of Windows' opt in, the rest do not.
+    #[test]
+    fn system_surface_roles() {
+        for (r, want) in [
+            (Role::Window, true),
+            (Role::Shell, true),
+            (Role::Ops, true),
+            (Role::TestClient("x"), false),
+            (Role::TestIpc, false),
+            (Role::Usage, false),
+        ] {
+            assert_eq!(owns_system_surface(&r), want, "{r:?}");
+        }
+        for a in [&["--role=ops"][..], &["--role=shell"], &[], &["C:\\x"], &["--bogus"]] {
+            let a = args(a);
+            let wants = !matches!(role(&a), Role::Usage);
+            assert_eq!(owns_system_surface(&role(&a)), wants, "{a:?}");
+        }
+        let main = include_str!("main.rs");
+        let main = main.split("#[cfg(test)]").next().unwrap();
+        assert_eq!(main.matches("oled_sys::darkmenu::init();").count(), 1, "one opt-in, before the dispatch");
+        assert!(
+            main.find("oled_sys::darkmenu::init();") < main.find("std::process::exit(run(&args))"),
+            "before the first window"
+        );
     }
 
     #[test]

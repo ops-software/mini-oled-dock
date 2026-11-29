@@ -343,13 +343,14 @@ fn group_row(
     }
     let key = group_key(g.key);
     let many = g.members.len() > 1;
-    let open = many && (parts.all_open || parts.expanded.contains(&key));
+    // A search builds every group open, a group of one process too: the filter only sees process rows.
+    let open = parts.all_open || (many && parts.expanded.contains(&key));
     let mut e = blank(key, RowKind::Group(g.key));
     e.section = Some(g.section);
     e.parent = Some(parent);
     e.vals = group_vals(v, procs, g);
     v.fill_heat(key, &mut e.vals);
-    e.expandable = many;
+    e.expandable = many || parts.all_open;
     e.expanded = open;
     let head = group_head(v, names, procs, g);
     let name = head.to_lowercase();

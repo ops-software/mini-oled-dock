@@ -167,6 +167,19 @@ pub(crate) fn build(frame: &Frame, client: RectP, focus: Option<NodeId>) -> A11y
     A11yTree { nodes, focus: focus.filter(|f| at.contains_key(f)) }
 }
 
+/// The tree of a popup (a menu level or a list popup, widgets::menu::level_frame) whose root is the popup itself, of
+/// `role`, with its rows' item count: `frame` and `focus` as for build, `panel` the popup's bounds.
+pub(crate) fn build_popup(frame: &Frame, panel: RectP, focus: Option<NodeId>, role: Role) -> A11yTree {
+    let mut t = build(frame, panel, focus);
+    let count = frame.iter().find_map(|n| match n.value {
+        Some(NodeValue::Position { count, .. }) => Some(count),
+        _ => None,
+    });
+    let root = t.nodes[0].clone();
+    t.nodes[0] = A11yNode { role, set_size: count, ..root }.hashed();
+    t
+}
+
 /// True when the parent chain from `from` ends at the root.
 fn reaches_root(parent: &[usize], from: usize) -> bool {
     let (mut j, mut steps) = (from, 0);
@@ -473,5 +486,23 @@ mod tests {
         let t = build(&f, r, None);
         assert_eq!(t.get(id(0)).and_then(|n| n.set_size), Some(60));
         assert_eq!(t.get(id(2)).and_then(|n| n.position), Some(42));
+    }
+    #[test]
+    fn a_popups_root_is_the_popup() {
+        let r = RectP::wh(0, 4, 200, 28);
+        let item = |slot, index| {
+            let n = Node::new(NodeId::new(WidgetId(0), slot), Role::MenuItem, r).label(Text::from("Open"));
+            n.value(NodeValue::Position { index, count: 2 })
+        };
+        let mut f = Frame::new();
+        f.push(item(1, 1));
+        f.push(Node::new(NodeId::new(WidgetId(0), 2), Role::Separator, r));
+        f.push(item(3, 2));
+        let focus = Some(NodeId::new(WidgetId(0), 3));
+        let t = build_popup(&f, RectP::wh(0, 0, 200, 80), focus, Role::Menu);
+        let root = &t.nodes[0];
+        assert_eq!((root.id, root.role, root.set_size, root.children.len()), (ROOT, Role::Menu, Some(2), 3));
+        assert_eq!((t.focus, t.get(NodeId::new(WidgetId(0), 3)).and_then(|n| n.position)), (focus, Some(2)));
+        assert_ne!(root.hash, build(&f, RectP::wh(0, 0, 200, 80), focus).nodes[0].hash, "the role is in the hash");
     }
 }

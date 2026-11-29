@@ -17,7 +17,7 @@ use crate::event::{FocusReason, ImeEvent, Mods, MouseButton, WheelDelta};
 use crate::geom::{PointL, PointP, RectP, Scale, SizeL};
 use crate::host::{AppMsg, Caption};
 use crate::node::NodeId;
-use crate::present::band_height;
+use crate::present::{band_height, Damage};
 use crate::screen::Screen;
 use crate::strings::{Lang, UiLang};
 use crate::text::GdiTextEngine;
@@ -129,6 +129,11 @@ pub struct Harness<S: Screen> {
     last: Option<Image>,
     dirty_layout: bool,
     requests: Vec<WindowRequest>,
+    /// The pixels the window shows (present), and what was damaged since they were painted.
+    shown: Option<Image>,
+    damage: Damage,
+    /// The nodes that animated since the last present: the host's frame clock repaints their halos.
+    animating: Vec<NodeId>,
 }
 
 impl<S: Screen> Harness<S> {
@@ -155,6 +160,9 @@ impl<S: Screen> Harness<S> {
             last: None,
             dirty_layout: false,
             requests: Vec::new(),
+            shown: None,
+            damage: Damage::default(),
+            animating: Vec::new(),
         };
         h.layout();
         h
@@ -164,6 +172,16 @@ impl<S: Screen> Harness<S> {
     pub fn lang(mut self, lang: Lang) -> Harness<S> {
         self.lang.italian = lang == Lang::It;
         self.layout();
+        self.redraw();
+        self
+    }
+
+    /// The language changed while the window is open, as EventLoop::set_lang changes it: a layout and a whole
+    /// repaint. Auto counts as En.
+    pub fn set_lang(&mut self, lang: Lang) -> &mut Self {
+        self.lang.italian = lang == Lang::It;
+        self.layout();
+        self.redraw();
         self
     }
 
@@ -171,6 +189,7 @@ impl<S: Screen> Harness<S> {
     pub fn pseudo(mut self, on: bool) -> Harness<S> {
         self.lang.pseudo = on;
         self.layout();
+        self.redraw();
         self
     }
 
@@ -178,6 +197,7 @@ impl<S: Screen> Harness<S> {
     pub fn caption(mut self, c: Caption) -> Harness<S> {
         self.caption = c;
         self.layout();
+        self.redraw();
         self
     }
 
@@ -306,9 +326,11 @@ impl<S: Screen> Harness<S> {
         self
     }
 
+    /// New tokens: like a window's theme change, a relayout and a full repaint.
     pub fn set_tokens(&mut self, t: Tokens) -> &mut Self {
         self.tokens = t;
         self.layout();
+        self.redraw();
         self
     }
 
@@ -362,6 +384,136 @@ impl<S: Screen> Harness<S> {
         let img = Image { w: w as u32, h: h as u32, px, text_rects };
         self.last = Some(Image { w: img.w, h: img.h, px: img.px.clone(), text_rects: img.text_rects.clone() });
         img
+    }
+
+    /// The window as a real one shows it now. The first call paints the whole client, as a window's first WM_PAINT
+    /// does; each later call repaints only what the window would repaint since the one before (what the screen
+    /// damaged, a full repaint it asked for, the strip a retained scroll exposes, the halos of the nodes that animated)
+    /// over the pixels it presented then, in bands as the banded presenter does.
+    pub fn present(&mut self) -> Image {
+        if self.dirty_layout {
+            self.layout();
+        }
+        let client = self.client();
+        // The frame clock repaints the animated nodes' halos; it stops after the frame where the last tween ended.
+        let g = self.scale.px(self.tokens.size.focus_gap) + self.scale.ring();
+        for id in &self.animating {
+            if let Some(r) = self.disp.node_reach(*id) {
+                self.damage.add(r.inset(-g, -g), client);
+            }
+        }
+        if !self.disp.anim.is_live(self.now) {
+            self.animating.clear();
+        }
+        let mut img = match self.shown.take() {
+            Some(img) if (img.w as i32, img.h as i32) == (client.w(), client.h()) => img,
+            _ => {
+                self.damage = Damage::default();
+                let img = self.render();
+                self.shown = Some(img.clone());
+                return img;
+            }
+        };
+        for r in self.damage.take().rects() {
+            self.repaint(&mut img, *r);
+        }
+        self.shown = Some(img.clone());
+        img
+    }
+
+    /// Where the window as presented differs from a fresh paint of the same state: the bounding box of the pixels that
+    /// present() left stale, or None when the window shows the current state. Call present() once first: the first
+    /// present paints everything.
+    pub fn stale(&mut self) -> Option<RectP> {
+        let shown = self.present();
+        let fresh = self.render();
+        let w = fresh.w as i32;
+        let mut bad = RectP::EMPTY;
+        for (i, (a, b)) in shown.px.iter().zip(&fresh.px).enumerate() {
+            if a != b {
+                let (x, y) = (i as i32 % w, i as i32 / w);
+                bad = bad.union(RectP::wh(x, y, 1, 1));
+            }
+        }
+        (!bad.is_empty()).then_some(bad)
+    }
+
+    /// What the next present repaints, as far as the screen asked for it so far (before present's own relayout).
+    pub fn pending_damage(&self) -> Vec<RectP> {
+        self.damage.rects().to_vec()
+    }
+
+    /// The client in physical px.
+    fn client(&self) -> RectP {
+        let s = self.scale.size(self.size);
+        RectP::wh(0, 0, s.w.max(0), s.h.max(0))
+    }
+
+    /// As a window does (WinHost::relayout): a relayout, and everything repainted at the next present.
+    fn relayout(&mut self) {
+        self.dirty_layout = true;
+        self.redraw();
+    }
+
+    /// Everything is repainted at the next present.
+    fn redraw(&mut self) {
+        let client = self.client();
+        self.damage.all(client);
+    }
+
+    /// `r` of `img` painted again in bands as the banded presenter paints an update rect: each band cleared to bg
+    /// inside `r`, the screen's paint clipped to it, then hooks::after_paint_band.
+    fn repaint(&mut self, img: &mut Image, r: RectP) {
+        let (w, h) = (img.w as i32, img.h as i32);
+        let r = r.intersect(RectP::wh(0, 0, w, h));
+        if r.is_empty() {
+            return;
+        }
+        let bg = self.tokens.color.bg;
+        let d = |c: u32| crate::w3::div255(c * bg.a);
+        let bg_px = crate::w3::argb(bg.a, d(bg.rgb.0), d(bg.rgb.1), d(bg.rgb.2));
+        let env = Env {
+            scale: self.scale,
+            tokens: &self.tokens,
+            lang: self.lang,
+            now_ms: self.now,
+            caption: self.caption,
+            caption_spike: false,
+        };
+        let bh = band_height(w);
+        let mut band = vec![0u32; (w * bh.min(h)) as usize];
+        for b in crate::present::banded::bands(r, bh) {
+            let rows = b.h();
+            let buf = &mut band[..(w * rows) as usize];
+            for y in 0..rows {
+                buf[(y * w + b.l) as usize..(y * w + b.r) as usize].fill(bg_px);
+            }
+            {
+                let canvas = Canvas { buf, w, h: rows, clip: None };
+                let mut cx = PaintCx::new(env, canvas, PointP { x: 0, y: b.t }, b, &self.disp, &mut self.res, None);
+                self.screen.paint(&mut cx);
+                crate::host::hooks::after_paint_band(&mut cx);
+            }
+            for y in 0..rows {
+                let (src, dst) = ((y * w) as usize, ((b.t + y) * w) as usize);
+                img.px[dst + b.l as usize..dst + b.r as usize]
+                    .copy_from_slice(&band[src + b.l as usize..src + b.r as usize]);
+            }
+        }
+    }
+
+    /// The hot node changed from `before`: the hover fades of the old and the new one animate (host::pacing::note_hot).
+    fn note_hot(&mut self, before: Option<NodeId>) {
+        let after = self.disp.state.hot;
+        if before == after {
+            return;
+        }
+        for id in [before, after].into_iter().flatten() {
+            let fades = self.disp.frame.get(id).is_some_and(|n| n.flags.contains(crate::node::NodeFlags::HOVER_FADE));
+            if fades && !self.animating.contains(&id) {
+                self.animating.push(id);
+            }
+        }
     }
 
     /// The menu `index` as its window draws it (K2a.9); None until then.
@@ -483,8 +635,14 @@ impl<S: Screen> Harness<S> {
             caption_spike: false,
         };
         let avail = self.scale.size(self.size);
+        let before = self.disp.state.hot;
         self.disp.layout(&mut self.screen, env, &mut self.res, avail);
         self.dirty_layout = false;
+        self.note_hot(before);
+        // As in a window, what the layout asked for (the damage of a new hot node) is applied at once.
+        for e in std::mem::take(&mut self.disp.effects) {
+            self.apply_one(e);
+        }
     }
 
     /// One input through the dispatcher, then its effects.
@@ -501,14 +659,19 @@ impl<S: Screen> Harness<S> {
             Some(c) => c.as_mut(),
             None => &mut self.clipboard,
         };
+        let before = self.disp.state.hot;
         let reply = self.disp.input(&mut self.screen, inp, env, &mut self.res, clip);
         self.outputs.push(format!("{reply:?}"));
+        let client = self.client();
         match reply {
-            crate::event::Reply::Relayout => self.dirty_layout = true,
+            crate::event::Reply::Damage(r) => self.damage.add(r, client),
+            crate::event::Reply::Redraw => self.redraw(),
+            crate::event::Reply::Relayout => self.relayout(),
             crate::event::Reply::Close => self.outputs.push("CloseWindow".to_string()),
-            _ => {}
+            crate::event::Reply::None => {}
         }
         self.apply();
+        self.note_hot(before);
     }
 
     /// Applies the effects the way the host does after an event (K1a.5 completes the list).
@@ -529,7 +692,8 @@ impl<S: Screen> Harness<S> {
 
     fn apply_one(&mut self, e: Effect) {
         match e {
-            Effect::Relayout => self.dirty_layout = true,
+            Effect::Relayout => self.relayout(),
+            Effect::RelayoutNodes => self.dirty_layout = true,
             Effect::SetFocus(id) => {
                 let env = Env {
                     scale: self.scale,
@@ -553,7 +717,12 @@ impl<S: Screen> Harness<S> {
                 self.disp.timers.push((id, self.now + u64::from(after)));
             }
             Effect::CancelTimer(id) => self.disp.timers.retain(|t| t.0 != id),
-            Effect::Animate { id, to, dur_ms, ease } => self.disp.anim.start(id, to, dur_ms, ease, self.now),
+            Effect::Animate { id, to, dur_ms, ease } => {
+                self.disp.anim.start(id, to, dur_ms, ease, self.now);
+                if !self.animating.contains(&id.node) {
+                    self.animating.push(id.node);
+                }
+            }
             Effect::OpenMenu { id, items, at, .. } => self.menus.push(MenuSnapshot { id, items, at, highlight: None }),
             Effect::OpenList { id, items, at, highlight } => {
                 let items = list_items(items);
@@ -571,6 +740,22 @@ impl<S: Screen> Harness<S> {
                     // Until K2a.10 emulate moves nothing and the next render repaints the viewport.
                     let _ = crate::present::scroll::emulate(img, viewport, dy);
                 }
+                // The presented pixels move as a window's do (present::scroll::apply): the strip they leave is
+                // damaged, or the whole viewport when stale pixels lie inside it.
+                let client = self.client();
+                let viewport = viewport.intersect(client);
+                // As in a window: a sheet or a toast over the viewport does not move with its content.
+                let mut pending = self.damage.rects().to_vec();
+                pending.extend(self.disp.covers());
+                match (crate::present::scroll::plan(viewport, dy, &pending), self.shown.as_mut()) {
+                    (crate::present::scroll::ScrollPlan::Nothing, _) => {}
+                    (crate::present::scroll::ScrollPlan::Move { strip }, Some(img)) => {
+                        let (w, h) = (img.w as i32, img.h as i32);
+                        Canvas { buf: &mut img.px, w, h, clip: None }.scroll(viewport, dy);
+                        self.damage.add(strip, client);
+                    }
+                    _ => self.damage.add(viewport, client),
+                }
             }
             Effect::CloseWindow => self.outputs.push("CloseWindow".to_string()),
             Effect::BringToFront => {
@@ -578,12 +763,12 @@ impl<S: Screen> Harness<S> {
                 self.disp.front = Some(FrontResult::Foreground);
             }
             Effect::Topmost(on) => self.requests.push(WindowRequest::Topmost(on)),
-            Effect::Damage(_)
-            | Effect::Redraw
-            | Effect::SetCaret(_)
-            | Effect::ShowTip { .. }
-            | Effect::HideTip
-            | Effect::FocusChanged(_) => {}
+            Effect::Damage(r) => {
+                let client = self.client();
+                self.damage.add(r, client);
+            }
+            Effect::Redraw => self.redraw(),
+            Effect::SetCaret(_) | Effect::ShowTip { .. } | Effect::HideTip | Effect::FocusChanged(_) => {}
         }
     }
 }
@@ -864,6 +1049,161 @@ mod tests {
         let now = c.sequence();
         assert!(c.clear_if(now));
         assert!(c.text.is_none() && c.sequence() != now);
+    }
+
+    // Two pages: a key moves to the next one, and how the screen tells the window decides what it repaints.
+    struct Pages {
+        cmds: CommandTable,
+        page: i32,
+        /// What a key does after it changed the page: 0 nothing, 1 cx.relayout(), 2 Reply::Relayout, 3 damage the
+        /// page, 4 a toast.
+        tell: u8,
+    }
+
+    impl Screen for Pages {
+        fn layout(&mut self, cx: &mut LayoutCx, avail: SizeP) -> SizeP {
+            let r = RectP::wh(cx.px(10 + 60 * self.page), cx.px(10), cx.px(80), cx.px(28));
+            cx.push(Node::new(NodeId::new(WidgetId(1), 0), Role::Button, r).label(Text::from("Page")));
+            avail
+        }
+
+        fn paint(&self, cx: &mut PaintCx) {
+            let r = RectP::wh(cx.px(10 + 60 * self.page), cx.px(10), cx.px(80), cx.px(28));
+            cx.fill(r, cx.px(4), Ink::white(60));
+            let fg = cx.tokens().color.fg_primary;
+            let at = RectP::wh(cx.px(10), cx.px(60), cx.px(180), cx.px(24));
+            cx.text_in(&format!("Page {}", self.page), TypeRole::Body, at, Align::Start, Trim::End, fg);
+        }
+
+        fn event(&mut self, cx: &mut EventCx, ev: &Event) -> Reply {
+            let Event::Key { down: true, .. } = ev else { return Reply::None };
+            self.page = (self.page + 1) % 2;
+            match self.tell {
+                1 => cx.relayout(),
+                2 => return Reply::Relayout,
+                3 => return Reply::Damage(RectP::wh(0, 0, cx.px(200), cx.px(100))),
+                4 => cx.toast(ToastSpec { text: Text::from("Moved"), action: None, progress: None, hold_ms: None }),
+                _ => {}
+            }
+            Reply::None
+        }
+
+        fn commands(&self) -> &CommandTable {
+            &self.cmds
+        }
+    }
+
+    fn pages(tell: u8) -> Harness<Pages> {
+        let screen = Pages { cmds: CommandTable::new(), page: 0, tell };
+        let mut h = Harness::new(screen, SizeL { w: 300, h: 200 }, 120, Tokens::oled());
+        h.present();
+        h
+    }
+
+    #[test]
+    fn present_repaints_only_what_was_damaged() {
+        let mut h = pages(0);
+        assert_eq!(h.stale(), None, "the first present paints everything");
+        h.key("n");
+        assert!(h.stale().is_some(), "a change nobody damaged stays stale on the window");
+        let mut h = pages(3);
+        h.key("n");
+        assert_eq!(h.stale(), None, "the damaged rect is repainted");
+        h.set_tokens(Tokens::oled());
+        assert_eq!(h.stale(), None);
+    }
+
+    #[test]
+    fn a_relayout_shows_the_new_state() {
+        for tell in [1, 2] {
+            let mut h = pages(tell);
+            h.key("n");
+            assert_eq!(h.stale(), None, "tell {tell}: the window shows the new page");
+            h.key("n");
+            assert_eq!(h.stale(), None, "tell {tell}: and the first one again");
+        }
+    }
+
+    // Two Tab stops; the first shows a bar below them while it holds the focus and tells the window only by the reply
+    // of its focus events (`tell`): 0 Reply::Relayout, 1 Reply::Redraw, 2 Reply::Damage of the bar.
+    struct Blur {
+        cmds: CommandTable,
+        lit: bool,
+        tell: u8,
+    }
+
+    impl Screen for Blur {
+        fn layout(&mut self, cx: &mut LayoutCx, avail: SizeP) -> SizeP {
+            for i in 0..2 {
+                let r = RectP::wh(cx.px(10 + 60 * i), cx.px(10), cx.px(40), cx.px(24));
+                let node = Node::new(NodeId::new(WidgetId(1 + i as u32), 0), Role::Button, r).label(Text::from("Stop"));
+                cx.push(node.focus(crate::node::Focusable::Tab));
+            }
+            avail
+        }
+
+        fn paint(&self, cx: &mut PaintCx) {
+            if self.lit {
+                cx.fill(RectP::wh(0, cx.px(60), cx.px(200), cx.px(20)), 0, Ink::white(200));
+            }
+        }
+
+        fn event(&mut self, cx: &mut EventCx, ev: &Event) -> Reply {
+            let first = cx.target() == Some(NodeId::new(WidgetId(1), 0));
+            self.lit = match ev {
+                Event::FocusIn(_) if first => true,
+                Event::FocusOut if first => false,
+                _ => return Reply::None,
+            };
+            match self.tell {
+                0 => Reply::Relayout,
+                1 => Reply::Redraw,
+                _ => Reply::Damage(RectP::wh(0, cx.px(60), cx.px(200), cx.px(20))),
+            }
+        }
+
+        fn commands(&self) -> &CommandTable {
+            &self.cmds
+        }
+    }
+
+    #[test]
+    fn the_reply_to_a_focus_event_reaches_the_window() {
+        for tell in [0, 1, 2] {
+            let screen = Blur { cmds: CommandTable::new(), lit: false, tell };
+            let mut h = Harness::new(screen, SizeL { w: 200, h: 100 }, 120, Tokens::oled());
+            h.present();
+            h.key("Tab");
+            assert!(h.screen().lit);
+            assert_eq!(h.stale(), None, "tell {tell}: the reply to FocusIn shows the bar");
+            h.key("Tab");
+            assert!(!h.screen().lit);
+            assert_eq!(h.stale(), None, "tell {tell}: the reply to FocusOut takes it away");
+        }
+    }
+
+    #[test]
+    fn an_activation_change_repaints_the_whole_window() {
+        let mut h = pages(0);
+        for on in [false, true, false, true] {
+            h.set_active(on);
+            assert_eq!(h.pending_damage(), [h.client()], "active {on}: the whole look follows the window's activation");
+            assert_eq!(h.stale(), None);
+        }
+    }
+
+    #[test]
+    fn a_toast_shows_and_leaves_on_the_window() {
+        let mut h = pages(4);
+        h.key("n");
+        assert_eq!(h.stale(), None, "the toast is drawn when it comes");
+        for _ in 0..40 {
+            h.advance(16);
+            assert_eq!(h.stale(), None, "at {} ms", h.now);
+        }
+        h.advance(10_000);
+        assert!(h.toasts().is_empty());
+        assert_eq!(h.stale(), None, "and the window is clean once it left");
     }
 
     #[test]

@@ -9,7 +9,9 @@
 //! this module (a key, the submenu delay) posts WM_OLED_MENU to a popup, which syncs. The popups' pointer input goes to
 //! the stack through the owner's state; their outcomes reach the screen through Dispatcher::menu_events. Opening fades in
 //! over DUR_NORMAL with a SLIDE_PX slide (a 16 ms timer on the popup while it lasts; nothing under reduced motion);
-//! closing is instant. Owned windows go with their owner; on_owner_destroy frees the rest.
+//! closing is instant. Owned windows go with their owner; on_owner_destroy frees the rest. With the a11y feature each
+//! popup serves its rows to UI Automation (host::a11y, a11y::bridge) and announces its opening and closing; a client's
+//! requests come back as WM_OLED_A11Y and reach the stack through on_a11y.
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -24,12 +26,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+#[cfg(feature = "a11y")]
+use windows::Win32::UI::WindowsAndMessaging::{WM_DESTROY, WM_GETOBJECT};
 
 use super::tooltip::Desk;
 use super::window::{self, Sys, WinHost};
+#[cfg(feature = "a11y")]
+use super::WM_OLED_A11Y;
 use crate::command::CommandTable;
 use crate::cx::{Anchor, Env, MenuId, MenuItem, PaintCx, Res};
 use crate::dispatch::Dispatcher;
+use crate::event::A11yAction;
 use crate::geom::{PointP, RectP};
 use crate::harness::{Image, MenuSnapshot};
 use crate::node::{NodeId, Text};
@@ -317,6 +324,8 @@ fn apply(owner: HWND) {
     }
     // Read just before the calls, with nothing running in between: the DIBs they point into are alive.
     let steps = window::with_host(owner, |h| {
+        // Each popup's tree for a UI Automation client, and the owner's focus, as the levels now are.
+        super::a11y::after_menus(h);
         let now = h.lp.now_ms();
         let mut out = Vec::new();
         for p in &mut h.disp.menus.windows.popups {
@@ -343,6 +352,7 @@ fn apply(owner: HWND) {
         if s.show {
             // SAFETY: a popup window of this thread; SHOW never activates it.
             let _ = unsafe { ShowWindow(s.hwnd, SHOW) };
+            super::a11y::popup_shown(s.hwnd);
         }
         if s.timer {
             // SAFETY: a popup window of this thread; no timer procedure: WM_TIMER comes to menu_proc.
@@ -402,6 +412,7 @@ fn destroy(w: HWND) {
     // SAFETY: a popup window this thread made, destroyed with no state borrowed; IsWindow guards one already gone.
     unsafe {
         if IsWindow(Some(w)).as_bool() {
+            super::a11y::popup_closing(w);
             let _ = DestroyWindow(w);
         }
     }
@@ -434,6 +445,8 @@ fn create(owner: HWND, id: MenuId) -> Option<HWND> {
     .ok()?;
     // SAFETY: our new window's own long; the level's id, no pointer.
     unsafe { SetWindowLongPtrW(w, GWLP_USERDATA, id.0 as isize) };
+    // Its UI Automation provider, made before the window can get a WM_GETOBJECT; its tree follows in apply.
+    super::a11y::popup_created(w);
     Some(w)
 }
 
@@ -471,6 +484,30 @@ pub(crate) fn on_pointer(host: &mut WinHost, id: MenuId, what: Pointer) {
     }
     host.after_dispatch();
     sync(host);
+}
+
+/// A UI Automation client's requests on level `id`'s popup, in order (widgets::menu::a11y_request), in the owner's
+/// state: the outcomes reach the screen, the deadline timer follows, the popups follow.
+#[cfg_attr(not(feature = "a11y"), allow(dead_code))]
+pub(crate) fn on_a11y(host: &mut WinHost, id: MenuId, requests: Vec<(NodeId, A11yAction)>) {
+    for (node, action) in requests {
+        let d = &mut host.disp;
+        menu::a11y_request(&mut d.menus, id, node, &action, &mut d.effects);
+    }
+    deliver(host);
+    host.after_dispatch();
+    sync(host);
+}
+
+/// WM_OLED_A11Y on a popup: the requests its client queued reach the owner's menus; they wait for the next request
+/// while the owner's state is borrowed.
+#[cfg(feature = "a11y")]
+fn on_requests(hwnd: HWND) {
+    let Some(owner) = owner_of(hwnd) else { return };
+    let id = menu_of(hwnd);
+    if window::with_host(owner, |h| on_a11y(h, id, super::a11y::popup_requests(hwnd))).is_none() {
+        super::a11y::popup_requests_wait(hwnd);
+    }
 }
 
 /// The menus' outcomes to the screen, then their reply and effects.
@@ -516,6 +553,24 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         // A popup is drawn at its owner's DPI: on a monitor of another DPI it keeps its size.
         WM_DPICHANGED => return LRESULT(0),
+        // Its UI Automation provider (host::a11y): the client's root, its requests, its end.
+        #[cfg(feature = "a11y")]
+        WM_GETOBJECT => {
+            // SAFETY: the arguments this procedure received.
+            return super::a11y::popup_getobject(hwnd, wp, lp)
+                .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) });
+        }
+        #[cfg(feature = "a11y")]
+        WM_OLED_A11Y => {
+            on_requests(hwnd);
+            return LRESULT(0);
+        }
+        #[cfg(feature = "a11y")]
+        WM_DESTROY => {
+            super::a11y::popup_destroyed(hwnd);
+            // SAFETY: the arguments this procedure received.
+            return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+        }
         // SAFETY: the arguments this procedure received.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     };
@@ -846,6 +901,136 @@ mod tests {
         assert!(host.disp.menus.menus.is_empty() && host.disp.menus.windows.popups.is_empty());
         assert!(matches!(std::mem::take(&mut host.deferred).as_slice(), [Sys::Call(_)]), "its window is destroyed");
         assert_eq!(log.borrow().len(), 1, "the screen is going: no outcome");
+    }
+
+    #[test]
+    fn a_clients_requests_take_the_rows_of_a_popup() {
+        let lp = EventLoop::new(AppId("test"), Lang::En, ThemeSpec::oled()).unwrap();
+        let (mut host, log) = headless(&lp);
+        right_click(&mut host, 50, 20);
+        let id = host.disp.menus.menus[0].id;
+        let req = |row: usize, a: A11yAction| (menu::row_node(row), a);
+        // Sort by (row 2) expands: its submenu is the next level with its first row lit; Collapse closes it again.
+        on_a11y(&mut host, id, vec![req(2, A11yAction::Expand)]);
+        assert_eq!((host.disp.menus.menus.len(), host.disp.menus.menus[1].highlight), (2, Some(0)));
+        assert_eq!(host.disp.menus.windows.popups.len(), 2, "the submenu has its window");
+        on_a11y(&mut host, id, vec![req(2, A11yAction::Collapse)]);
+        assert_eq!((host.disp.menus.menus.len(), host.disp.menus.menus[0].highlight), (1, Some(2)));
+        // Focus lights a row; a separator takes no click; a node of no row is nothing.
+        let stray = (NodeId::new(crate::node::WidgetId(5), 0), A11yAction::Click);
+        on_a11y(&mut host, id, vec![req(3, A11yAction::Focus), req(1, A11yAction::Click), stray]);
+        assert_eq!(host.disp.menus.menus[0].highlight, Some(3));
+        assert!(log.borrow().is_empty() && host.disp.menus.menus.len() == 1, "{:?}", log.borrow());
+        // Invoke opens a submenu too; Date picked there reaches the screen and every popup goes.
+        on_a11y(&mut host, id, vec![req(2, A11yAction::Click)]);
+        let sub = host.disp.menus.menus[1].id;
+        on_a11y(&mut host, sub, vec![req(1, A11yAction::Click)]);
+        assert_eq!(*log.borrow(), ["cmd3"]);
+        assert!(host.disp.menus.menus.is_empty() && host.disp.menus.windows.popups.is_empty());
+    }
+
+    /// A UI Automation client in this process reads a popup through the real provider of its window and invokes an item:
+    /// the request reaches the screen. The windows are never shown.
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn a_ui_automation_client_reads_a_popup_and_invokes_an_item() {
+        use std::time::{Duration, Instant};
+
+        use windows::core::{w, Interface};
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationElement6, IUIAutomationExpandCollapsePattern,
+            IUIAutomationInvokePattern, TreeScope_Children, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        };
+
+        let lp = EventLoop::new(AppId("test"), Lang::En, ThemeSpec::oled()).unwrap();
+        let (mut host, log) = headless(&lp);
+        right_click(&mut host, 50, 20);
+        let id = host.disp.menus.menus[0].id;
+        let (class, ex) = (w!("STATIC"), WINDOW_EX_STYLE(0));
+        // SAFETY: a hidden popup of a system class, never shown, destroyed below.
+        let owner = unsafe { CreateWindowExW(ex, class, PCWSTR::null(), WS_POPUP, 0, 0, 0, 0, None, None, None, None) }
+            .expect("an owner");
+        // The popup as apply makes it (never shown here), and its tree as apply hands it over.
+        let popup = create(owner, id).expect("the popup's window");
+        host.disp.menus.windows.popups[0].hwnd = Some(popup);
+        super::super::a11y::after_menus(&mut host);
+        std::mem::take(&mut host.deferred);
+        let target = popup.0 as isize;
+        let client = std::thread::spawn(move || -> windows::core::Result<Vec<String>> {
+            // SAFETY: this thread's COM, released below.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
+            // SAFETY: UI Automation's client calls on an element of this process's own window.
+            let read = || unsafe {
+                let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                let root = uia.ElementFromHandle(HWND(target as *mut core::ffi::c_void))?;
+                let mut out = vec![format!("{} {}", root.CurrentControlType()?.0, root.CurrentAutomationId()?)];
+                let rows = root.FindAll(TreeScope_Children, &uia.CreateTrueCondition()?)?;
+                for i in 0..rows.Length()? {
+                    let e = rows.GetElement(i)?;
+                    let name = e.CurrentName()?.to_string();
+                    let mut line = format!("{} {name}", e.CurrentControlType()?.0);
+                    if !e.CurrentIsEnabled()?.as_bool() {
+                        line.push_str(" disabled");
+                    }
+                    let d = e.cast::<IUIAutomationElement6>()?.CurrentFullDescription()?;
+                    if !d.is_empty() {
+                        line.push_str(&format!(" ({d})"));
+                    }
+                    let ec = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
+                    if let Ok(x) = ec {
+                        line.push_str(&format!(" expand {}", x.CurrentExpandCollapseState()?.0));
+                    }
+                    out.push(line.trim_end().to_string());
+                    if name == "Delete" {
+                        e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke()?;
+                    }
+                }
+                Ok(out)
+            };
+            let r = read();
+            // SAFETY: pairs the CoInitializeEx above.
+            unsafe { CoUninitialize() };
+            r
+        });
+        // This thread answers the client's WM_GETOBJECT; the popup's wake-up is taken here, as its procedure would.
+        let mut requests = Vec::new();
+        let start = Instant::now();
+        let pump = |requests: &mut Vec<(NodeId, A11yAction)>| {
+            let mut msg = MSG::default();
+            // SAFETY: this thread's queue: the messages of its windows go to their procedures.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if msg.hwnd == popup && msg.message == WM_OLED_A11Y {
+                    requests.extend(super::super::a11y::popup_requests(popup));
+                } else {
+                    // SAFETY: a message of this thread's queue, as the loop dispatches it.
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+        };
+        while !client.is_finished() {
+            pump(&mut requests);
+            assert!(start.elapsed() < Duration::from_secs(60), "the client did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        pump(&mut requests);
+        let seen = client.join().expect("the client's thread").expect("the client's calls");
+        // Menu (50009) with its rows: MenuItem (50011) Open, a Separator (50038), Sort collapsed (0), Delete and its chord.
+        assert_eq!(seen, ["50009 menu", "50011 Open", "50038", "50011 Sort expand 0", "50011 Delete (Del)"]);
+        on_a11y(&mut host, id, requests);
+        assert_eq!(*log.borrow(), ["cmd4"], "the client's Invoke reached the screen");
+        std::mem::take(&mut host.deferred);
+        destroy(popup);
+        // SAFETY: the owner made above, with no state borrowed.
+        let _ = unsafe { DestroyWindow(owner) };
     }
 
     #[test]

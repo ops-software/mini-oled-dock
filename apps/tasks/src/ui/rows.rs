@@ -979,6 +979,7 @@ impl TableModel for TasksTable {
                     out.set_text(CellKind::Text, &t(self.lang, k::TASKS_ROW_EFFICIENCY));
                     out.role = oled_ui::theme::TypeRole::Caption;
                     out.fg = FgRole::Tertiary;
+                    out.lead_glyph = Some(oled_ui::glyph::Glyph::CmdEfficiency);
                 }
             }
             COL_CPU => self.metric(e, 0, out),
@@ -1196,6 +1197,22 @@ mod tests {
         assert!(t.set_extras(&mut extras));
         assert_eq!(text(&t, 0, COL_STATUS).0, "", "the reader says it is off now");
         assert_eq!(text(&t, 1, COL_STATUS).0, "Efficiency", "and on for a process the book never saw");
+    }
+
+    #[test]
+    fn the_efficiency_status_has_its_leaf() {
+        let mut t = TasksTable::default();
+        install(&mut t, vec![proc(1, Some(1.0), 1 << 20, None), proc(2, Some(1.0), 1 << 20, None)]);
+        let a = t.rows[0].key;
+        let mut acts = HashMap::from([(a, RowAct { eco: true, ..RowAct::default() })]);
+        t.set_acts(&mut acts);
+        let leaf = |row: usize| {
+            let mut out = CellOut::default();
+            t.cell(row, COL_STATUS, &mut out);
+            out.lead_glyph
+        };
+        assert_eq!(leaf(0), Some(oled_ui::glyph::Glyph::CmdEfficiency));
+        assert_eq!(leaf(1), None, "no leaf on a row that is not in the mode");
     }
 
     #[test]

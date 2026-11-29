@@ -479,7 +479,7 @@ impl TasksScreen {
             // Every menu ends with a pick or a close.
             Event::Command(_) | Event::ListPicked { .. } | Event::MenuClosed(_) if menu_was_open => {
                 order::on_menu_closed(&mut self.p.order);
-                self.p.band.on_menu_closed();
+                self.p.band.on_menu_closed(cx);
             }
             Event::CloseRequested => return Reply::Close,
             _ => {}
@@ -719,11 +719,14 @@ impl TasksScreen {
         }
         search::filter(&self.v, &mut self.p.search, &mut self.rows);
         self.chrome.set_count(cx, search::count(&self.p.search));
+        search::sync_empty(&mut self.p.search, cx);
         self.chrome.set_totals(cx, self.totals());
         order::apply(&self.v, &mut self.p.order, &mut self.rows, now);
         self.v.set_ended(order::ghost_names(&self.p.order));
+        self.p.actions.set_flat(self.chrome.page() == Page::Details);
         actions::note_groups(&mut self.p.actions, self.p.grouped.grouping());
         actions::decorate(&self.v, &mut self.p.actions, &mut self.rows, now);
+        details::refit(self, cx);
         strip::sync(self, cx);
         perf::sync(self, cx);
         // The facts the rows show beyond the sample, published with them.

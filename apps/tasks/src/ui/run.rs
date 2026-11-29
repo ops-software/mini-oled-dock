@@ -107,6 +107,7 @@ impl RunState {
             s.field.set_text(cx, text, false);
             s.typed = text.to_string();
             s.ok.set_enabled(!text.trim().is_empty());
+            cx.damage_ringed(s.ok.rect());
         }
     }
 
@@ -218,6 +219,7 @@ impl Sheet {
         self.field.set_text(cx, text, true);
         self.typed = text.to_string();
         self.ok.set_enabled(!text.trim().is_empty());
+        cx.damage_ringed(self.ok.rect());
         cx.set_focus(self.field.node_id());
     }
 
@@ -365,6 +367,7 @@ impl Sheet {
                 FieldOut::Changed => {
                     self.typed = self.field.text().to_string();
                     self.ok.set_enabled(!self.typed.trim().is_empty());
+                    cx.damage_ringed(self.ok.rect());
                     self.close_list(cx);
                 }
                 FieldOut::Committed(_) => return self.run_out(),
@@ -379,12 +382,12 @@ impl Sheet {
 
 // ---- the screen's hooks
 
-/// RUN_NEW (the button and Ctrl+N): opens the sheet on Processes when nothing else is open.
+/// RUN_NEW (the button and Ctrl+N): opens the sheet on Processes and Details when nothing else is open.
 pub fn on_command(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId) {
     if id != RUN_NEW || s.p.run.sheet.is_some() || s.notices.dialog_open() {
         return;
     }
-    if s.chrome.page() != crate::model::view::Page::Processes {
+    if !super::details::hosts_band(s.chrome.page()) {
         return;
     }
     let sheet = Sheet::new(cx.lang(), s.deps.state.run_history(), cx.focused());

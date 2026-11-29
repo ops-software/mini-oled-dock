@@ -18,7 +18,8 @@
 //! prompt. An item is judged as itself (a link in its last component is the link); the folder that gains something
 //! is judged through a link in its last component (a junction, a directory symbolic link, a mount folder), since
 //! IFileOperation writes into the link's target. The probe opens a handle and closes it unused; it never changes the
-//! item.
+//! item. After a copy or a move, the sink asks the same way which item a path names (item_key), to tell an item put
+//! beside an older one from one that took its place.
 
 use std::sync::{Arc, OnceLock};
 
@@ -26,10 +27,10 @@ use oled_trust::frame::files::{OpKind, Refusal, WidePath};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFinalPathNameByHandleW, GetVolumePathNameW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING,
-    VOLUME_NAME_DOS,
+    CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumePathNameW, BY_HANDLE_FILE_INFORMATION,
+    DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING, VOLUME_NAME_DOS,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
@@ -309,6 +310,21 @@ fn final_path(h: HANDLE) -> Option<WidePath> {
         buf.resize(n + 1, 0);
     }
     None
+}
+
+/// Which item `p` names now: its volume serial number and file index, read through a handle that may only read
+/// attributes (a link in the last component opened as itself, a cloud file never recalled), closed at once. None when
+/// it does not open or its file system gives no index.
+pub fn item_key(p: &WidePath) -> Option<(u32, u64)> {
+    let h = open(&call_form(p), FILE_READ_ATTRIBUTES.0, false).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: a live handle of this thread; `info` is a writable struct of the declared type.
+    let got = unsafe { GetFileInformationByHandle(h, &mut info) };
+    // SAFETY: opened above, closed once.
+    let _ = unsafe { CloseHandle(h) };
+    got.ok()?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    (index != 0).then_some((info.dwVolumeSerialNumber, index))
 }
 
 fn is_volume_root(form: &[u16], p: &WidePath) -> bool {

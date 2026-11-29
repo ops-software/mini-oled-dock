@@ -676,7 +676,7 @@ impl Strip {
         self.measure(cx.text(), scale, ts);
         let (l, r) = (rect.l + cx.px(PAD_L), rect.r - cx.px(PAD_R));
         // Full needs room for every label and figure whole; where it has none, the strip lays out as the line.
-        let plan = if mode == Mode::Full { self.plan_full(cx, r - l) } else { None };
+        let plan = if mode == Mode::Full { self.plan_full(cx.scale(), r - l) } else { None };
         let mode = if mode == Mode::Full && plan.is_none() { Mode::Line } else { mode };
         self.drawn = mode;
         let h = cx.px(height_of(mode));
@@ -760,17 +760,17 @@ impl Strip {
     }
 
     /// What Full needs: the verdict's width and the cells' widths, or None where a label or a figure would be cut.
-    fn plan_full(&self, cx: &LayoutCx, avail: i32) -> Option<(i32, [i32; 4])> {
+    fn plan_full(&self, s: Scale, avail: i32) -> Option<(i32, [i32; 4])> {
         let mut need = [0; 4];
         for (i, n) in need.iter_mut().enumerate() {
-            let label = cx.px(GLYPH) + cx.px(7) + self.label_w[i];
+            let label = s.px(GLYPH) + s.px(7) + self.label_w[i];
             // The close button takes the right end of the last cell while it shows.
-            let label = if i == 3 { label + cx.px(CLOSE_SIDE + CLOSE_INSET) - cx.px(CELL_PAD.1) } else { label };
-            let body = self.fig_w[i] + if self.unit_w[i] > 0 { cx.px(3) + self.unit_w[i] } else { 0 };
-            *n = cx.px(1) + cx.px(CELL_PAD.2) + label.max(body) + cx.px(CELL_PAD.1);
+            let label = if i == 3 { label + s.px(CLOSE_SIDE + CLOSE_INSET) - s.px(CELL_PAD.1) } else { label };
+            let body = self.fig_w[i] + if self.unit_w[i] > 0 { s.px(3) + self.unit_w[i] } else { 0 };
+            *n = s.px(1) + s.px(CELL_PAD.2) + label.max(body) + s.px(CELL_PAD.1);
         }
         let (sum, widest) = (need.iter().sum::<i32>(), need.iter().copied().max().unwrap_or(0));
-        let (verdict_min, verdict_max) = (cx.px(VERDICT_MIN_W), cx.px(VERDICT_W));
+        let (verdict_min, verdict_max) = (s.px(VERDICT_MIN_W), s.px(VERDICT_W));
         if sum > avail - verdict_min {
             return None;
         }
@@ -778,6 +778,17 @@ impl Strip {
         let room = avail - vw;
         let widths = if 4 * widest <= room { [room / 4; 4] } else { need.map(|n| n + (room - sum) / 4) };
         Some((vw, widths))
+    }
+
+    /// How the next layout draws the strip where it stands, with the figures measured now: the mode asked for, or the
+    /// line where Full has no room for them.
+    fn drawn_next(&self, s: Scale) -> Mode {
+        let avail = (self.rect.r - s.px(PAD_R)) - (self.rect.l + s.px(PAD_L));
+        if self.mode == Mode::Full && self.plan_full(s, avail).is_none() {
+            Mode::Line
+        } else {
+            self.mode
+        }
     }
 
     /// The line: each cell as wide as its content, flush right; the verdict takes what is left.
@@ -828,7 +839,7 @@ impl Strip {
 
     fn paint_in(&self, cx: &mut PaintCx) {
         let rect = self.rect;
-        if rect.is_empty() || !cx.visible(rect) {
+        if rect.is_empty() || !cx.visible_ringed(rect) {
             return;
         }
         let c = cx.tokens().color.clone();
@@ -1150,7 +1161,14 @@ pub fn sync(s: &mut TasksScreen, cx: &mut EventCx) {
     let (scale, ts) = (cx.scale(), cx.tokens().text_scale);
     s.strip.measure(cx.text(), scale, ts);
     if ch.relayout || before != (s.strip.fig_w, s.strip.unit_w) {
-        cx.relayout();
+        if s.strip.rect.is_empty() || s.strip.drawn_next(scale) != s.strip.drawn {
+            // The full strip gives way to the line, or the line to it: everything under the strip moves.
+            cx.relayout();
+        } else {
+            // The cells move inside the strip: its nodes are laid out again and only the strip is repainted.
+            cx.relayout_nodes();
+            cx.damage(s.strip.rect);
+        }
     }
 }
 

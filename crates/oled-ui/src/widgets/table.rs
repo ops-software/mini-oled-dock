@@ -101,6 +101,10 @@ pub struct VirtualTable<M: TableModel> {
     resize: Option<Resize>,
     /// The row whose action was first shown, and when.
     action_seen: Option<(RowKey, u64)>,
+    /// The hover action under the pointer and where the pointer last moved over a row: the action has no node to turn
+    /// hot, so a move across its edge repaints it.
+    action_over: Option<RectP>,
+    pointer_seen: Option<PointP>,
     extra: Vec<TableOut>,
     /// The rename field over a cell, the text a refused character shows, and the last plain click (for the slow one).
     rename: Option<Box<Rename>>,
@@ -145,6 +149,8 @@ impl<M: TableModel> VirtualTable<M> {
             scroll: None,
             resize: None,
             action_seen: None,
+            action_over: None,
+            pointer_seen: None,
             extra: Vec::new(),
             rename: None,
             refusal: None,
@@ -330,6 +336,15 @@ impl<M: TableModel> VirtualTable<M> {
         &self.columns
     }
 
+    /// A wheel scroll still under way ends at once where it was going: the table stops being shown (another one takes
+    /// its place, under the same id), so its frames would reach that one. The caller lays the window out again.
+    pub fn settle_scroll(&mut self) {
+        if let Some(a) = self.scroll.take() {
+            self.state.offset = a.to;
+            self.state.clamp_offset(self.model.len());
+        }
+    }
+
     pub fn set_columns(&mut self, cx: &mut EventCx, c: Vec<Column>) {
         self.columns = c;
         self.dirty(cx);
@@ -431,9 +446,10 @@ impl<M: TableModel> VirtualTable<M> {
         NodeId::new(self.id, ACTION_SLOT + row as u32)
     }
 
-    /// Marks the table dirty after a change that moves nodes or pixels.
+    /// Marks the table dirty after a change that moves nodes or pixels: its nodes are made again and its own rect is
+    /// repainted.
     fn dirty(&self, cx: &mut EventCx) {
-        cx.relayout();
+        cx.relayout_nodes();
         cx.damage(self.rect);
     }
 }
@@ -471,6 +487,20 @@ impl<M: TableModel> VirtualTable<M> {
         } else {
             label_w + s.px(16)
         }
+    }
+
+    /// Row `row`'s inline action where paint draws it while the row is hot: its label, its glyph in the A look, and
+    /// the row's motion (a row that slides to its new place carries its action).
+    fn shown_action_rect(&self, cx: &mut EventCx, row: usize) -> Option<RectP> {
+        let mut tmp = CellOut::default();
+        let a = self.action_of(row, &mut tmp)?;
+        let ts = cx.tokens().text_scale;
+        let font = cx.text().font(TypeRole::Caption, None, self.scale, ts);
+        let w = cx.text().width(&a.label, font);
+        let p = self.plate(row);
+        let dy = cx.px(i32::from(self.model.motion(row).dy));
+        let plate = RectP { t: p.t + dy, b: p.b + dy, ..p };
+        self.action_rect(plate, self.action_w(w, tmp.action_glyph.is_some() && self.a_rows()))
     }
 
     /// The hover action's rect in the note slot of the first column; `w` is action_w.
@@ -1006,6 +1036,11 @@ impl<M: TableModel> VirtualTable<M> {
                     cx.fill(RectP::wh(l, plate.t + (plate.h() - d) / 2, d, d), d / 2, fade(fg_ink(dot, cx.tokens())));
                     l += d + s.px(6);
                 }
+                if let Some(g) = out.lead_glyph {
+                    let d = s.px(13);
+                    cx.glyph(RectP::wh(l, plate.t + (plate.h() - d) / 2, d, d), g, ink);
+                    l += d + s.px(4);
+                }
                 // The cloud badge has its own room at the end of the name: the text trims to leave it.
                 let text_r = if name_badge.is_some() { (r - size - s.px(4)).max(l) } else { r };
                 let rect = line_rect(l, text_r);
@@ -1359,7 +1394,7 @@ impl<M: TableModel> Widget for VirtualTable<M> {
         let node = cx.target().filter(|n| n.owner() == self.id)?;
         let part = self.part(node);
         match (ev, part) {
-            (Event::PointerMove { .. }, Part::Row(row)) => {
+            (Event::PointerMove { pos, .. }, Part::Row(row)) => {
                 if let Some(key) = (row < self.model.len()).then(|| self.model.key(row)) {
                     if self.action_seen.map(|a| a.0) != Some(key) {
                         self.action_seen = Some((key, cx.now_ms()));
@@ -1367,11 +1402,27 @@ impl<M: TableModel> Widget for VirtualTable<M> {
                             cx.set_timer(TimerId::kit(self.id, TIMER_HINT), crate::tokens::HOVER_DELAY);
                         }
                     }
+                    // Paint gives the hover action its look by where the pointer is inside the row's node, as the
+                    // rows lie now (a sample may have moved them since the last move).
+                    let rect = self.shown_action_rect(cx, row);
+                    let was = self.pointer_seen.and_then(|p| rect.filter(|r| r.contains(p)));
+                    let over = rect.filter(|r| r.contains(*pos));
+                    if over.is_some() != was.is_some() || over != self.action_over {
+                        for r in [self.action_over, rect].into_iter().flatten() {
+                            cx.damage(r);
+                        }
+                    }
+                    self.action_over = over;
+                    self.pointer_seen = Some(*pos);
                 }
                 None
             }
             (Event::PointerLeave, _) => {
                 self.action_seen = None;
+                self.pointer_seen = None;
+                if let Some(r) = self.action_over.take() {
+                    cx.damage(r);
+                }
                 cx.cancel_timer(TimerId::kit(self.id, TIMER_HINT));
                 None
             }
@@ -1922,8 +1973,17 @@ impl<M: TableModel> VirtualTable<M> {
         self.state.clamp_offset(self.model.len());
         let dy = (before - self.state.offset).clamp(-1_000_000, 1_000_000) as i32;
         if dy != 0 {
-            cx.scroll(self.viewport, dy);
-            cx.relayout();
+            // A table that is not laid out (its page is hidden) moves no pixels: its last viewport shows another page.
+            if cx.node(self.table_id()).is_some() {
+                cx.scroll(self.viewport, dy);
+                // A row shows its inline action's hover look by where the pointer is: after the move another part
+                // of a row is under it, so the rows around the pointer are painted again.
+                if let Some(p) = cx.disp.state.last_pointer.filter(|p| self.viewport.contains(*p)) {
+                    let h = self.state.row_h;
+                    cx.damage(RectP { t: p.y - h, b: p.y + h, ..self.viewport }.intersect(self.viewport));
+                }
+            }
+            cx.relayout_nodes();
         }
     }
 
@@ -2643,6 +2703,25 @@ mod tests {
         h.advance(100);
         h.click(at);
         assert!(h.screen().outs.contains(&TableOut::RowAction(RowKey(1), CommandId(77))), "{:?}", h.screen().outs);
+    }
+
+    /// Only the keyboard-current row's action is a node: the hover action of another row changes its look by where the
+    /// pointer is inside that row's node, so a move across the action's edge repaints it.
+    #[test]
+    fn a_move_across_a_rows_hover_action_repaints_it() {
+        let t = VirtualTable::new(WidgetId(1), Act, cols(false)[..2].to_vec(), SelectionMode::Multi, TableStyle::TASKS);
+        let screen = Sa { t, outs: Vec::new(), cmds: CommandTable::new() };
+        let mut h = Harness::new(screen, SizeL { w: 400, h: 300 }, 96, Tokens::oled());
+        h.present();
+        let cell = h.screen().t.cell_rect(0).unwrap();
+        let row = h.screen().t.row_rect(1).unwrap();
+        let y = (row.t + row.b) / 2;
+        let (on, off) = (PointL { x: cell.r - 12 - 8 - 12, y }, PointL { x: cell.l + 20, y });
+        for at in [on, off, on, off] {
+            h.hover(at);
+            h.advance(200);
+            assert_eq!(h.stale(), None, "the pointer at {at:?}");
+        }
     }
 
     #[test]

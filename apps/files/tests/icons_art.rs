@@ -46,10 +46,12 @@ fn programs_and_other_kinds() {
         assert_eq!(file_art(ext.as_bytes()), Art::Program, "{ext}");
         assert!(!wants_class_icon(ext.as_bytes()), "{ext}: its own icon, else the program art");
     }
-    for ext in ["lnk", "url", "msi", "bat", "cmd", "ps1", "vbs", "ico", "cur", "ani", "bin", "dll", ""] {
+    for ext in ["lnk", "url", "msi", "bat", "cmd", "ps1", "vbs", "ico", "cur", "ani", "bin", "dll"] {
         assert_eq!(file_art(ext.as_bytes()), Art::FileGeneric, "{ext}: the generic page until Windows' icon");
         assert!(wants_class_icon(ext.as_bytes()), "{ext}");
     }
+    assert_eq!(file_art(b""), Art::FileGeneric, "no extension: the generic page");
+    assert!(!wants_class_icon(b""), "no extension: never the class icon, which can be a folder's");
     assert_eq!(file_art(&[0xFF, 0xFE]), Art::FileGeneric, "an extension that is not Unicode");
 }
 

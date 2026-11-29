@@ -46,8 +46,6 @@ const DRIVE_ART: i32 = 16;
 const DRIVE_BAR_W: i32 = 48;
 /// Above this share used the bar and the free space ask for attention.
 const FULL: f32 = 0.9;
-/// The most of a notice the left side keeps when the right block is made to fit.
-const NOTICE_MIN: i32 = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeAct {
@@ -56,6 +54,7 @@ pub enum NoticeAct {
     Reopen,
     Rest(OpId),
     Undo(OpId),
+    Redo(OpId),
     OpenRecycleBin,
     Details(OpId),
     /// The loop guard's notice: the hand-off it held back (F4.13).
@@ -133,6 +132,10 @@ pub struct Placed {
     /// The drive's art, name and bar together.
     pub drive: RectP,
     pub free: RectP,
+    /// The notice's text and its action button together.
+    pub notice: RectP,
+    /// The notice's text and button got their whole width: nothing of it is cut.
+    pub notice_whole: bool,
 }
 
 /// The open folder's drive at the right end of the line.
@@ -327,9 +330,36 @@ fn selected_text(s: &FilesScreen, st: Stats, lang: UiLang) -> String {
     out
 }
 
+/// The width a notice on show needs to be read whole: its text, and its action button after the gap. None without a
+/// notice. The drive block yields to it, and the chip stands clear of it (ops_ui::chip_layout).
+pub fn notice_width(s: &FilesScreen, cx: &mut LayoutCx) -> Option<i32> {
+    let n = s.status.notice.as_ref()?;
+    let mut text = TextLabel::new(ID_NOTICE, n.text.clone(), TypeRole::Caption, FgRole::Primary);
+    let mut w = text.preferred(cx).w;
+    if let Some((label, _)) = &n.action {
+        let mut b = Button::new(ID_ACTION, label.clone(), ButtonKind::Secondary);
+        w += cx.scale().px(GAP) + b.preferred(cx).w;
+    }
+    Some(w)
+}
+
+/// The room a notice on show takes from the line's left edge, the gap after it included: what the chip must leave it
+/// (ops_ui::chip_layout). None without a notice.
+pub fn notice_room(s: &FilesScreen, cx: &mut LayoutCx) -> Option<i32> {
+    let w = notice_width(s, cx)?;
+    let sc = cx.scale();
+    Some(sc.px(INSET) + w + sc.px(GAP))
+}
+
+/// The line's inset at both ends.
+pub fn inset(cx: &LayoutCx) -> i32 {
+    cx.scale().px(INSET)
+}
+
 /// The items and the selection on the left (or the notice in their place), the free space on the right.
 pub fn layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) {
     refresh(s, true);
+    let notice_w = notice_width(s, cx);
     let lang = s.shared.lang.get();
     let st = s.status.stats;
     let home = matches!(s.tabs.active().nav.page(), Page::Home);
@@ -375,9 +405,9 @@ pub fn layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) {
     if let Some(n) = &notice {
         me.text = TextLabel::new(ID_NOTICE, n.text.clone(), TypeRole::Caption, FgRole::Primary);
     }
-    // The least the left side keeps: the count, or a stretch of the notice.
-    let left_min = match &notice {
-        Some(_) => me.text.preferred(cx).w.min(sc.px(NOTICE_MIN)),
+    // The least the left side keeps: the count, or the whole notice (it is read whole: the drive block yields to it).
+    let left_min = match notice_w {
+        Some(w) => w,
         None => me.items.preferred(cx).w,
     };
     // The right side starts after the chip's backdrop, or after what the left side keeps.
@@ -421,19 +451,25 @@ pub fn layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) {
     let avail = (limit - x0).max(0);
     match notice {
         Some(n) => {
-            let mut text_w = me.text.preferred(cx).w.min(avail);
+            let text_full = me.text.preferred(cx).w;
+            let mut text_w = text_full.min(avail);
             me.action = n.action.map(|(label, act)| (Button::new(ID_ACTION, label, ButtonKind::Secondary), act));
-            let mut btn_w = 0;
+            let (mut btn_w, mut btn_full) = (0, 0);
             if let Some((b, _)) = me.action.as_mut() {
-                btn_w = b.preferred(cx).w.min(avail / 2);
+                btn_full = b.preferred(cx).w;
+                btn_w = btn_full.min(avail / 2);
                 text_w = text_w.min((avail - btn_w - gap).max(0));
             }
             me.text.layout(cx, RectP { l: x0, t: y, r: x0 + text_w, b: y + line });
+            let mut right_end = x0 + text_w;
             if let Some((b, _)) = me.action.as_mut() {
                 let (bh, bx) = (sc.px(ACTION_H), x0 + text_w + gap);
                 let by = r.t + (r.h() - bh) / 2;
                 b.layout(cx, RectP { l: bx, t: by, r: bx + btn_w, b: by + bh });
+                right_end = bx + btn_w;
             }
+            me.placed.notice = RectP { l: x0, t: y, r: right_end, b: y + line };
+            me.placed.notice_whole = text_w >= text_full && btn_w >= btn_full;
         }
         None => {
             me.action = None;
@@ -558,8 +594,8 @@ pub fn on_notice_timer(s: &mut FilesScreen, cx: &mut EventCx) {
 }
 
 /// Retry -> window::cmd(Refresh); OpenInExplorer -> open::hand_off_current; Reopen -> notices::reopen; Rest ->
-/// ops_ui::on_rest; Undo -> ops_ui::cmd(Undo); OpenRecycleBin -> handoff::hand_off; Details -> ops_ui::flyout_open;
-/// HandOff -> handoff::open_held.
+/// ops_ui::on_rest; Undo -> undo::undo_there and Redo -> undo::redo_there (the change it names, wherever it is);
+/// OpenRecycleBin -> handoff::hand_off; Details -> ops_ui::flyout_open; HandOff -> handoff::open_held.
 pub fn on_notice_action(s: &mut FilesScreen, cx: &mut EventCx, a: NoticeAct) -> Reply {
     match a {
         NoticeAct::Retry => match open::retry(s, cx) {
@@ -569,7 +605,8 @@ pub fn on_notice_action(s: &mut FilesScreen, cx: &mut EventCx, a: NoticeAct) -> 
         NoticeAct::OpenInExplorer => open::hand_off_current(s, cx),
         NoticeAct::Reopen => notices::reopen(s, cx),
         NoticeAct::Rest(op) => ops_ui::on_rest(s, cx, op),
-        NoticeAct::Undo(_) => ops_ui::cmd(s, cx, Cmd::Undo),
+        NoticeAct::Undo(op) => crate::undo::undo_there(s, cx, op),
+        NoticeAct::Redo(op) => crate::undo::redo_there(s, cx, op),
         NoticeAct::OpenRecycleBin => handoff::hand_off(s, cx, handoff::Target::RecycleBin, false),
         NoticeAct::Details(op) => ops_ui::flyout_open(s, cx, Some(op)),
         NoticeAct::HandOff => handoff::open_held(s, cx),

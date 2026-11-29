@@ -464,7 +464,7 @@ impl Widget for PropertySheet {
                 Item::Header { .. } => {}
                 Item::Row(r) if r.shown => {
                     let rect = RectP::wh(origin.l, origin.t + r.top, width, r.height);
-                    if !cx.visible(rect) {
+                    if !cx.visible_ringed(rect) {
                         continue;
                     }
                     let dead = matches!(r.ctl, Ctl::Fixed);

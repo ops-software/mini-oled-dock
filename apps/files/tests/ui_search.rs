@@ -396,3 +396,56 @@ fn back_to_a_cached_folder_shows_it_whole() {
     assert_eq!(w.rows(), 5, "and after the revalidation");
     assert_eq!(w.fs().toolbar().search().text(), "");
 }
+
+/// What the filter or the search hides is not selected: the details pane, the status line and the commands follow
+/// what is visible (Rename, Delete and Open never reach a hidden item).
+#[test]
+fn a_hidden_row_leaves_the_selection_the_pane_and_the_commands() {
+    let rows = [("clip.mp4", false, 50, day(1)), ("photo.png", false, 246, day(2)), ("notes.txt", false, 6, day(3))];
+    let mut w = window(&rows, 1100);
+    w.fs().toolbar().force_changes(Some(true));
+    let select = |w: &mut Win, name: &str| {
+        w.h.key("Home");
+        for _ in 0..rows.len() {
+            if w.focused_label().as_deref() == Some(name) {
+                break;
+            }
+            w.h.key("Down");
+        }
+        w.h.render();
+        assert_eq!(w.focused_label().as_deref(), Some(name));
+    };
+    let selected = |w: &Win| {
+        let t = &w.fs().tabs().active().table;
+        t.selection().count(ListModel::len(t.model()))
+    };
+    let pane_title = |w: &Win| w.fs().pane().content().map(|c| c.title.clone());
+    // The Images family hides the video that was selected.
+    select(&mut w, "clip.mp4");
+    assert_eq!(selected(&w), 1);
+    assert_eq!(pane_title(&w).as_deref(), Some("clip.mp4"));
+    let images = NameFamily::ALL.iter().position(|f| *f == NameFamily::Images).unwrap() as u32;
+    w.pick(filter_pick::BASE + images);
+    assert_eq!(w.labels(), ["photo.png"]);
+    assert_eq!(selected(&w), 0, "the hidden row is not selected");
+    assert_eq!(pane_title(&w).as_deref(), Some("reports"), "the pane shows the folder");
+    let a = files_engine::toolmenus::avail(w.fs());
+    assert!(a.rename.is_some() && a.delete.is_some() && a.cut.is_some(), "{a:?}");
+    assert!(!w.h.a11y_dump().contains("1 selected"), "{}", w.h.a11y_dump());
+    let before = w.f.shell.requests().len();
+    w.h.key("Enter");
+    w.h.render();
+    let opened = w.f.shell.requests().into_iter().skip(before).any(|r| format!("{r:?}").contains("clip.mp4"));
+    assert!(!opened, "Open never reaches the hidden row");
+    // Show all, then the search hides the selected text file.
+    w.pick(filter_pick::SHOW_ALL);
+    select(&mut w, "notes.txt");
+    assert_eq!(pane_title(&w).as_deref(), Some("notes.txt"));
+    w.type_in("clip");
+    w.settle_search();
+    assert_eq!(w.labels(), ["clip.mp4"]);
+    assert_eq!(selected(&w), 0, "the row the search hides is not selected");
+    assert_eq!(pane_title(&w).as_deref(), Some("reports"));
+    let a = files_engine::toolmenus::avail(w.fs());
+    assert!(a.rename.is_some() && a.delete.is_some(), "{a:?}");
+}

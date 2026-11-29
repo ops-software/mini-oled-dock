@@ -544,9 +544,10 @@ fn esc_clears_multi_first() {
     h.key("Esc");
     assert_eq!(selected(&h).len(), 1, "the first Esc went down to the focused row");
     assert!(!closes(&h), "and did not close the window");
-    // The second Esc has nothing left to clear: the kit's esc_closes (WindowSpec, set by app::main) takes it.
+    // The second Esc has nothing left to clear and does nothing: Esc never closes Tasks.
     h.key("Esc");
     assert_eq!(selected(&h).len(), 1);
+    assert!(!closes(&h));
 }
 
 #[test]

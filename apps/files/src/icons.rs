@@ -229,10 +229,11 @@ pub fn file_art(ext: &[u8]) -> Art {
     }
 }
 
-/// Whether the class icon of `ext` is wanted: never for a family of the art (its art is the icon) nor for a program
-/// (its own icon or the program art); for every other extension, and none.
+/// Whether the class icon of `ext` is wanted: never for a family of the art (its art is the icon), for a program (its
+/// own icon or the program art) nor for a file without an extension (the class of no extension can come back as a
+/// folder's icon: such a file keeps the generic page); for every other extension.
 pub fn wants_class_icon(ext: &[u8]) -> bool {
-    family_of(ext).is_none() && !is_program(ext)
+    !ext.is_empty() && family_of(ext).is_none() && !is_program(ext)
 }
 
 /// The art of a drive root: the drive holding the Windows folder, a removable drive, a network drive; any other is a

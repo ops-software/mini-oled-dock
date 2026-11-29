@@ -95,6 +95,8 @@ fn scroll_dc(hwnd: HWND, r: RectP, dy: i32) -> bool {
 pub(crate) fn apply(host: &mut WinHost, viewport: RectP, dy: i32) {
     let viewport = viewport.intersect(host.client_rect());
     let mut pending: Vec<RectP> = host.damage.rects().to_vec();
+    // A sheet or a toast over the viewport does not move with its content.
+    pending.extend(host.disp.covers());
     if matches!(host.presenter, Presenter::Banded(_)) {
         pending.extend(update_rect(host.hwnd));
     }
@@ -316,6 +318,21 @@ mod tests {
             assert!(moves > 100, "most moves were retained ({moves} of 200)");
             assert!(h.is_idle());
         }
+    }
+
+    #[test]
+    fn a_presented_table_shows_its_rows_while_it_scrolls() {
+        let mut h = table100k(120);
+        h.present();
+        let vp = h.screen().0.viewport();
+        let inside = PointP { x: vp.l + 40, y: vp.t + 40 };
+        for dy in [-90, -400, 250, -30, 1200, -5000, 7, -1] {
+            h.input(Input::Wheel(inside, WheelDelta::Pixels(dy as f32), false, Mods::NONE));
+            assert_eq!(h.stale(), None, "dy {dy}: the moved pixels and the painted strip are the table");
+        }
+        h.input(Input::Wheel(inside, WheelDelta::Pixels(-300.0), false, Mods::NONE));
+        h.input(Input::Wheel(inside, WheelDelta::Pixels(-40.0), false, Mods::NONE));
+        assert_eq!(h.stale(), None, "two scrolls before one present");
     }
 
     #[test]

@@ -190,7 +190,8 @@ pub(crate) fn on_frame_timer(host: &mut WinHost) {
         high_res::settle();
         return;
     }
-    let rects: Vec<_> = host.animating.iter().filter_map(|id| host.disp.frame.get(*id)).map(|n| n.rect).collect();
+    // A node whose hover lights its parent repaints the parent with it while its fade runs.
+    let rects: Vec<_> = host.animating.iter().filter_map(|id| host.disp.node_reach(*id)).collect();
     for r in rects {
         let halo = host.halo(r);
         host.add_damage(halo);

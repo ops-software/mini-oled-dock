@@ -60,7 +60,8 @@ pub fn main_spec(title: String, opened_by_chord: bool) -> WindowSpec {
         title: title.into(),
         size: WINDOW_SIZE,
         owner: None,
-        esc_closes: true,
+        // Esc clears the search, then the selection; it never closes the window.
+        esc_closes: false,
         placement: Some(MAIN_PLACEMENT),
         icon_resource: Some(1),
         opened_by_chord,
@@ -112,16 +113,25 @@ impl Deps {
     }
 }
 
+/// Whether a command line can own anything Windows draws: only the window (its caption menu, the file dialog of Run new
+/// task). The self-test, the offscreen preview, the app listing and the version line show nothing.
+fn owns_system_surface(cli: &args::Cli) -> bool {
+    matches!(cli, args::Cli::Run(_))
+}
+
 /// tasks.exe: the start order of F-T2.
 pub fn main() -> ExitCode {
     // (1) Every DLL loaded later comes from System32 only.
     // SAFETY: no pointers; sets this process's default DLL search path.
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    // Its popup menus are drawn dark (the suite is always dark).
-    oled_sys::darkmenu::init();
     // (2) The arguments.
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let show = match args::parse(&raw) {
+    let parsed = args::parse(&raw);
+    // Its popup menus and dialogs come up dark (the suite is always dark), before the first window.
+    if parsed.as_ref().is_ok_and(owns_system_surface) {
+        oled_sys::darkmenu::init();
+    }
+    let show = match parsed {
         Ok(args::Cli::Run(show)) => show,
         // (3) Handled before anything else: no mutex, no window, no forward.
         Ok(args::Cli::Selftest { nonce }) => return selftest::run(&nonce),
@@ -302,4 +312,27 @@ fn list_apps() -> ExitCode {
 fn list_apps() -> ExitCode {
     console_line("tasks: built without preview");
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the window opts in to dark system menus: the other command lines show nothing.
+    #[test]
+    fn only_the_window_owns_a_system_surface() {
+        let cli = |v: &[&str]| args::parse(&v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>()).unwrap();
+        for (line, want) in [
+            (&[][..], true),
+            (&["--from-chord"], true),
+            (&["--selftest", "--signal", "ab"], false),
+            (&["--preview", "out"], false),
+            (&["--list-apps"], false),
+            (&["--version"], false),
+        ] {
+            assert_eq!(owns_system_surface(&cli(line)), want, "{line:?}");
+        }
+        let src = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        assert_eq!(src.matches("oled_sys::darkmenu::init();").count(), 1, "one opt-in, before the window");
+    }
 }

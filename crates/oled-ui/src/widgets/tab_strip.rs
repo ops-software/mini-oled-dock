@@ -478,7 +478,8 @@ impl Widget for TabStrip {
                 cx.push(
                     Node::new(self.close_node(i), Role::Button, close)
                         .parent(self.tab_node(i))
-                        .flags(NodeFlags::HOVER_FADE)
+                        // The tab's plate lights with the plate of its close button (paint's hover_t of either).
+                        .flags(NodeFlags::HOVER_FADE | NodeFlags::HOT_PAINTS_PARENT)
                         .label(name.clone())
                         .description(name)
                         .actions(Actions::CLICK),
@@ -607,7 +608,7 @@ impl Widget for TabStrip {
         let view = self.view;
         cx.with_clip(view, &mut |cx| {
             for (i, r) in rects.iter().enumerate() {
-                if dragged != Some(i) && cx.visible(*r) {
+                if dragged != Some(i) && cx.visible_ringed(*r) {
                     plate(cx, i, *r);
                 }
             }
@@ -912,6 +913,28 @@ mod tests {
         h.advance(300);
         let img = h.render();
         assert!(lit(&img, c0) < 30, "and not once the pointer left");
+    }
+
+    /// The pointer lands on an idle tab's close plate straight from outside the tab (a fast move, a tab sliding under
+    /// it): the whole tab lights with its plate, and the window shows it, also while the fade runs and after.
+    #[test]
+    fn the_close_plate_lights_its_whole_tab_in_the_window() {
+        let mut h = harness(3, 1);
+        h.present();
+        let c = node(&mut h, CLOSE_BASE);
+        h.hover(PointL { x: 1090, y: 20 });
+        h.advance(300);
+        assert_eq!(h.stale(), None, "away");
+        h.hover(mid(c));
+        for n in 0..20 {
+            h.advance(16);
+            assert_eq!(h.stale(), None, "frame {n} of the fade in");
+        }
+        h.hover(PointL { x: 1090, y: 20 });
+        for n in 0..20 {
+            h.advance(16);
+            assert_eq!(h.stale(), None, "frame {n} of the fade out");
+        }
     }
 
     #[test]

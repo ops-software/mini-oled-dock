@@ -494,7 +494,8 @@ impl FilesTable {
 
     /// The row's icon, never none: a folder draws its art at once (a known folder by its path, never by its name) and
     /// never a Windows icon; a file its own icon once it has arrived, else its family's art, the program art for a
-    /// program, its class icon once that has arrived, else the generic page.
+    /// program, its class icon once that has arrived, else the generic page. A file without an extension always draws
+    /// the generic page (icons::wants_class_icon).
     fn icon_ref(&self, id: EntryId, is_dir: bool, name: &[u8]) -> IconRef {
         let art = |a: Art| IconRef(ART_REF + art_index(a) as u32);
         if is_dir {
@@ -508,7 +509,7 @@ impl FilesTable {
         if fallback != Art::FileGeneric {
             return art(fallback);
         }
-        let class = if ext.is_empty() { Some(&SLOT_NO_EXT) } else { self.icons.class.get(ext) };
+        let class = if ext.is_empty() { None } else { self.icons.class.get(ext) };
         match class {
             Some(&s) if self.icons.filled(s) => IconRef(s),
             _ => art(Art::FileGeneric),

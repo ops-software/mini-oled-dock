@@ -942,6 +942,7 @@ impl Runner for RealRunner {
                 bin_off: crate::ops::classify::bin_turned_off,
                 places: places::system(),
                 look: places::look,
+                keep_both: false,
             };
             run(op, work, &ctx);
             ops.lock().unwrap_or_else(|e| e.into_inner()).remove(&op);

@@ -167,17 +167,21 @@ fn is_disabled_with_note(items: &[MenuItem], id: u32) -> bool {
 
 #[test]
 fn menu_items_for_file_folder_background() {
-    // A file: Open first, Open with, Pin (disabled until F4.8), Copy as path, Properties, F3's Rename, Delete and
-    // Delete permanently (FC-OPS fills ops_ui::f3_items), then Show more options last.
+    // A file: Cut, Copy and Paste on top as in File Explorer, then Open, Open with, Pin (disabled until F4.8), Copy as
+    // path, Properties, F3's Rename, Delete and Delete permanently (FC-OPS fills ops_ui::f3_items), then Show more
+    // options last.
     let mut w = window();
     let at = w.point_of("notes.txt");
     w.h.right_click(at);
     let items = w.h.menus()[0].items.clone();
     let got = ids(&items);
-    assert_eq!(got.first(), Some(&(Cmd::Open as u32)), "Open is the default item: {got:?}");
+    assert_eq!(got.get(3), Some(&(Cmd::Open as u32)), "Open follows the clipboard commands: {got:?}");
     assert_eq!(
         got,
         [
+            Cmd::Cut as u32,
+            Cmd::Copy as u32,
+            Cmd::Paste as u32,
             Cmd::Open as u32,
             pick::OPEN_WITH,
             pick::PIN,
@@ -193,7 +197,8 @@ fn menu_items_for_file_folder_background() {
     assert_eq!(items.last(), Some(&MenuItem::Command(CommandId(Cmd::SystemMenu as u32))));
     assert_eq!(w.fs().tabs().active().table.selection().count(w.rows()), 1, "the row was selected first");
 
-    // A folder: Open, Open in new tab (disabled until F4.2), Open in new window, then as files without Open with.
+    // A folder: Cut, Copy and Paste into it, Open, Open in new tab (disabled until F4.2), Open in new window, then as
+    // files without Open with.
     let mut w = window();
     let at = w.point_of("invoices");
     w.h.right_click(at);
@@ -201,6 +206,9 @@ fn menu_items_for_file_folder_background() {
     assert_eq!(
         ids(&items),
         [
+            Cmd::Cut as u32,
+            Cmd::Copy as u32,
+            pick::PASTE_INTO,
             Cmd::Open as u32,
             Cmd::OpenNewTab as u32,
             pick::OPEN_NEW_WINDOW,

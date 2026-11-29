@@ -316,7 +316,7 @@ impl LineChart {
             self.readout = Some((age, Source::Keys));
             cx.damage(self.rect);
             // The node says what the read-out says: a screen reader needs the new value.
-            cx.relayout();
+            cx.relayout_nodes();
         }
     }
 
@@ -533,12 +533,12 @@ impl Widget for LineChart {
                         self.readout = Some((age, Source::Pointer));
                         cx.damage(self.rect);
                         // The node says what the read-out says.
-                        cx.relayout();
+                        cx.relayout_nodes();
                     }
                 } else if matches!(self.readout, Some((_, Source::Pointer))) {
                     self.readout = None;
                     cx.damage(self.rect);
-                    cx.relayout();
+                    cx.relayout_nodes();
                 }
                 None
             }
@@ -546,7 +546,7 @@ impl Widget for LineChart {
                 if matches!(self.readout, Some((_, Source::Pointer))) {
                     self.readout = None;
                     cx.damage(self.rect);
-                    cx.relayout();
+                    cx.relayout_nodes();
                 }
                 None
             }
@@ -578,7 +578,7 @@ impl Widget for LineChart {
                         self.readout?;
                         self.readout = None;
                         cx.damage(self.rect);
-                        cx.relayout();
+                        cx.relayout_nodes();
                         cx.consume();
                         return Some(());
                     }

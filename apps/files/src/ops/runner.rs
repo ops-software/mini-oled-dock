@@ -23,6 +23,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName,
     SHCreateItemFromRelativeName, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, FILEOPERATION_FLAGS, FOF_RENAMEONCOLLISION,
+    FOF_SILENT,
 };
 
 use super::binrec::{bin_record, forget_record, Forgot};
@@ -141,6 +142,9 @@ pub struct RunCtx {
     pub places: Arc<Places>,
     /// What the disk says of an item before IFileOperation exists: places::look (tests pass their own).
     pub look: LookFn,
+    /// Tests: every name clash of a copy or a move is answered "keep both", as a person answers Windows' dialog
+    /// (FOF_RENAMEONCOLLISION, no dialog). Off everywhere else.
+    pub keep_both: bool,
 }
 
 impl RunCtx {
@@ -163,6 +167,7 @@ impl RunCtx {
             bin_off: bin_turned_off,
             places: places::system(),
             look: places::look,
+            keep_both: false,
         }
     }
 }
@@ -282,7 +287,7 @@ pub fn run(op: OpId, work: Work, ctx: &RunCtx) -> RunEnd {
             st.borrow_mut().journal = Some(w);
         }
     }
-    let mut out = Outcome { result: None, replaced: 0, index: 0 };
+    let mut out = Outcome { result: None, index: 0 };
     match work {
         Work::Staged(mut job) => {
             if job.kind == OpKind::NewFolder {
@@ -320,7 +325,7 @@ pub fn run(op: OpId, work: Work, ctx: &RunCtx) -> RunEnd {
         }
     }
     let mut s = st.borrow_mut();
-    let (done, failed, failed_top) = (s.done, s.failed, s.failed_top);
+    let (done, failed, failed_top, replaced) = (s.done, s.failed, s.failed_top, s.replaced);
     let result = out.result.unwrap_or(if failed_top > 0 && done == 0 { OpResult::Failed } else { OpResult::Done });
     if let Some(j) = s.journal.as_mut() {
         let end = match result {
@@ -334,9 +339,9 @@ pub fn run(op: OpId, work: Work, ctx: &RunCtx) -> RunEnd {
     s.journal = None;
     let undo = if done > 0 && result != OpResult::Refused { undo_kind(kind) } else { None };
     let attached = ctx.attached.load(Ordering::Acquire);
-    let evs = s.co.finish(result, undo, out.replaced, done, failed, attached);
+    let evs = s.co.finish(result, undo, replaced, done, failed, attached);
     s.send(evs);
-    RunEnd { result, items: done, failed, replaced: out.replaced }
+    RunEnd { result, items: done, failed, replaced }
 }
 
 /// The "queued" records: every item held in memory, before anything runs.
@@ -421,7 +426,6 @@ fn prepared(op: OpId, job: &OpJob, items: Vec<WidePath>) -> Prepared {
 struct Outcome {
     /// Set when the operation stops before its last chunk (or must report this result).
     result: Option<OpResult>,
-    replaced: u32,
     /// Top-level index of the next chunk's first item.
     index: u32,
 }
@@ -540,8 +544,6 @@ fn run_chunk(p: &Prepared, ctx: &RunCtx, st: &Rc<RefCell<SinkState>>, out: &mut 
             s.journal_item(i, St::Skipped, None, 0, 0);
         }
         collisions = 0;
-    } else if matches!(p.kind, OpKind::Copy | OpKind::Move) {
-        out.replaced = out.replaced.saturating_add(pf.collisions);
     }
     if keep.is_empty() && p.kind != OpKind::NewFolder {
         return;
@@ -549,6 +551,9 @@ fn run_chunk(p: &Prepared, ctx: &RunCtx, st: &Rc<RefCell<SinkState>>, out: &mut 
     let mut flags = op_flags(p.kind, p.conflicts, collisions, ctx.dialogs_under_silent, ctx.test_no_ui);
     if own_folder_copy(p) {
         flags |= FOF_RENAMEONCOLLISION.0;
+    }
+    if ctx.keep_both && matches!(p.kind, OpKind::Copy | OpKind::Move) {
+        flags |= FOF_RENAMEONCOLLISION.0 | FOF_SILENT.0;
     }
     ctx.stats.created.fetch_add(1, Ordering::Relaxed);
     // SAFETY: COM is initialised on this thread (run); FileOperation is the shell's in-process class.
@@ -587,6 +592,7 @@ fn run_chunk(p: &Prepared, ctx: &RunCtx, st: &Rc<RefCell<SinkState>>, out: &mut 
             out.result = Some(OpResult::Cancelled);
         }
     }
+    st.borrow_mut().end_chunk();
     if let Some(c) = cookie {
         // SAFETY: the cookie Advise returned on this IFileOperation.
         let _ = unsafe { fo.Unadvise(c) };

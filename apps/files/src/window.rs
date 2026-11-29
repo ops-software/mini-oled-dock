@@ -1072,7 +1072,8 @@ impl FilesScreen {
                 self.closing();
                 return Reply::Close;
             }
-            Event::Timer(id) => return self.on_timer(cx, *id),
+            // The kit's own timers (a list's scroll animation, a scrollbar's hide) go on to their widgets below.
+            Event::Timer(id) if !id.is_kit() => return self.on_timer(cx, *id),
             Event::PointerDown { pos, button: MouseButton::Right, .. } if self.rects.body.contains(*pos) => {
                 open::prespawn(&self.shared);
                 // The rows that waited for the host ask on the next layout.

@@ -211,6 +211,8 @@ pub struct CellOut {
     pub dim_icon: bool,
     /// A 7 px dot in this ink before the text of a cell (a status word: 6 px gap).
     pub lead_dot: Option<FgRole>,
+    /// A 13 px glyph in the ink of the text before the text of a cell (a status word: 4 px gap).
+    pub lead_glyph: Option<Glyph>,
     /// The status slot, CAPTION, right.
     pub note: Option<(Text, FgRole)>,
     /// Shown on hover.

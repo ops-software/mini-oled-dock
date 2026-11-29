@@ -36,6 +36,8 @@ pub mod pick {
     pub const PIN: u32 = 0x2003;
     /// The background menu's "Show more options": the system menu of the folder itself.
     pub const MORE_BACKGROUND: u32 = 0x2004;
+    /// The row menu's Paste on one folder: into that folder, as File Explorer's does.
+    pub const PASTE_INTO: u32 = 0x2005;
     /// The toolbar View menu's Details row (the only view of the first version: checked, nothing to switch).
     pub const VIEW_DETAILS: u32 = 0x2132;
     /// SORT_COL + the column's ColKind.
@@ -154,7 +156,9 @@ pub fn build_context(s: &FilesScreen) -> Vec<MenuItem> {
         return background_items(s);
     }
     let folders = h.folders == h.count;
-    let mut items = vec![cmd_item(Cmd::Open)];
+    let mut items = clip_items(s, &h);
+    items.push(MenuItem::Separator);
+    items.push(cmd_item(Cmd::Open));
     if folders {
         items.push(row(
             s,
@@ -191,6 +195,25 @@ pub fn build_context(s: &FilesScreen) -> Vec<MenuItem> {
     items.push(MenuItem::Separator);
     items.push(cmd_item(Cmd::SystemMenu));
     items
+}
+
+/// Cut, Copy and Paste at the top of the row menu, as in File Explorer, each on or off as the command bar has it, with
+/// the bar's reason as its note. On one folder Paste goes into that folder (no chord: Ctrl+V pastes into the open
+/// folder); on anything else into the open folder, as Ctrl+V does.
+fn clip_items(s: &FilesScreen, h: &Held) -> Vec<MenuItem> {
+    let lang = s.shared.lang.get();
+    let a = toolmenus::avail(s);
+    let into_folder = h.count == 1 && h.folders == 1;
+    let (paste, paste_chord) =
+        if into_folder { (pick::PASTE_INTO, None) } else { (Cmd::Paste as u32, Some(Cmd::Paste)) };
+    let clip_row = |id: u32, label: Text, glyph: Glyph, chord: Option<Cmd>, why: Option<toolmenus::Why>| {
+        toolmenus::item(s, id, label, Some(glyph), chord, None, why)
+    };
+    vec![
+        clip_row(Cmd::Cut as u32, t(k::FILES_CMD_CUT, lang), Glyph::CmdCut, Some(Cmd::Cut), a.cut),
+        clip_row(Cmd::Copy as u32, t(k::FILES_CMD_COPY, lang), Glyph::CmdCopy, Some(Cmd::Copy), a.copy),
+        clip_row(paste, t(k::FILES_CMD_PASTE, lang), Glyph::CmdPaste, paste_chord, a.paste),
+    ]
 }
 
 /// The menu of the empty space of the list.
@@ -334,6 +357,10 @@ pub fn on_pick(s: &mut FilesScreen, cx: &mut EventCx, id: CommandId) -> Reply {
             Reply::None
         }
         pick::PIN => Reply::None,
+        pick::PASTE_INTO => match selected(s).as_slice() {
+            [folder] => crate::clip_files::paste(s, cx, Some(folder.clone())),
+            _ => Reply::None,
+        },
         pick::MORE_BACKGROUND => {
             let at = focus_anchor(s);
             let dir: Vec<WidePath> = folder(s).into_iter().collect();
@@ -465,6 +492,8 @@ pub fn cmd(s: &mut FilesScreen, cx: &mut EventCx, c: Cmd) -> Reply {
             if folder(s).is_none() {
                 return Reply::None;
             }
+            // Paste's state as the clipboard is now, as a right click reads it.
+            crate::clip_files::look(s, cx);
             let at = focus_anchor(s);
             // The focused row is the target when nothing is selected.
             let t = s.tabs.active_mut();

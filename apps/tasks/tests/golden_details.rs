@@ -225,7 +225,9 @@ fn the_saved_columns_come_back_in_their_order() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let cols = h.screen().table().columns();
-    assert_eq!((cols[0].id, cols[0].width, cols[0].visible), (COL_PATH, 333, true));
+    // The saved width is the most it gets: the list narrows it when the shown columns would not fit.
+    assert_eq!((cols[0].id, cols[0].visible), (COL_PATH, true));
+    assert!((100..=333).contains(&cols[0].width), "{}", cols[0].width);
     assert_eq!(cols[1].id, COL_NAME);
     assert_eq!(cols.len(), 13);
 }

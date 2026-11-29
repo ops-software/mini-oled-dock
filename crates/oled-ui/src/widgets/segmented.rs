@@ -212,6 +212,10 @@ impl Widget for Segmented {
         let stop = self.stop();
         for (i, (seg, text)) in self.segs.iter().zip(&self.options).enumerate() {
             let mut flags = NodeFlags::HOVER_FADE;
+            if self.click {
+                // The click style's ring is around the track, the group's rect.
+                flags = flags | NodeFlags::RING_AROUND_PARENT;
+            }
             if self.selected == Some(i) {
                 flags = flags | NodeFlags::SELECTED;
             }
@@ -497,6 +501,30 @@ mod tests {
         h.click(PointL { x: 100, y: 20 });
         assert!(h.screen().outs.len() >= 2);
         assert_eq!(h.a11y_dump().lines().next(), Some("RadioGroup \"Mode\""));
+    }
+
+    #[test]
+    fn the_ring_around_the_track_comes_and_goes_whole() {
+        for dpi in [96, 120] {
+            let mut s =
+                Segmented::new(WidgetId(1), Text::from("Mode"), OPTS.iter().map(|o| Text::from(*o)).collect(), Some(0));
+            s.set_click_style(true);
+            let mut h = Harness::new(Host::new(s, AT), SIZE, dpi, Tokens::oled());
+            h.present();
+            h.key("Tab");
+            assert_eq!(h.stale(), None, "{dpi} dpi: Tab draws the whole ring");
+            h.key("Right");
+            assert_eq!(h.stale(), None, "{dpi} dpi: an arrow moves the choice, the ring stays");
+            h.click(PointL { x: 2, y: 2 });
+            assert_eq!(h.focused(), Some(NodeId::new(WidgetId(1), 2)), "a press beside it keeps the focus");
+            assert_eq!(h.stale(), None, "{dpi} dpi: and takes the whole ring away");
+            h.key("Tab");
+            assert_eq!(h.stale(), None, "{dpi} dpi: Tab shows it again");
+            h.set_active(false);
+            assert_eq!(h.stale(), None, "{dpi} dpi: an inactive window shows no ring");
+            h.set_active(true);
+            assert_eq!(h.stale(), None, "{dpi} dpi: an active one shows it again");
+        }
     }
 
     #[test]

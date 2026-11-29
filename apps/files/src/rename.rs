@@ -231,12 +231,13 @@ pub fn event(s: &mut FilesScreen, cx: &mut EventCx, ev: &Event) -> Option<Reply>
         s.rename.field = None;
         return None;
     }
-    // The window leaves the kit's timers to nobody: the field's caret and the refusal line's 3 s are the table's.
-    if matches!(ev, Event::Timer(id) if id.is_kit()) {
+    // The field's caret and the refusal line's 3 s are kit timers of the table the field was begun in; the field and
+    // the line damage what they change. The shown tab's table takes them below with the other widgets' timers; a field
+    // left in a tab no longer shown gets them here, and the widgets shown still get theirs.
+    if matches!(ev, Event::Timer(id) if id.is_kit()) && tab != s.tabs.active().id {
         if let Some(t) = s.tabs.by_id_mut(tab) {
             let _ = t.table.event(cx, ev);
         }
-        return Some(Reply::Redraw);
     }
     None
 }

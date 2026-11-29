@@ -10,6 +10,12 @@
 //!
 //! A window's bridge hangs off the window as a property (an Rc whose pointer SetPropW holds from creation to
 //! WM_DESTROY): the window's state belongs to the host, and the kit keeps no thread-local state.
+//!
+//! A menu or list popup (host::menu) has a bridge of its own, made with its window: its tree is the level it shows
+//! (widgets::menu::level_frame under a Menu or List root), handed over by the owner each time its menus change
+//! (after_menus), so a client's WM_GETOBJECT never needs the owner's state. While a menu is open the innermost level
+//! holds the focus a client sees and the owner gives it up (the owner keeps the real focus and routes the keys to the
+//! menu); the popup's requests reach the owner's menus as WM_OLED_A11Y on the popup.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -17,29 +23,33 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use accesskit::{
-    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Invalid, Live, Node, NodeId as AkId, Rect,
-    Role as AkRole, Toggled, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, HasPopup, Invalid, Live, Node, NodeId as AkId,
+    Rect, Role as AkRole, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_windows::{Adapter, QueuedEvents};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{
-    IRawElementProviderSimple, SetWinEventHook, UiaReturnRawElementProvider, UnhookWinEvent, HWINEVENTHOOK,
+    IRawElementProviderSimple, NotifyWinEvent, SetWinEventHook, UiaReturnRawElementProvider, UnhookWinEvent,
+    HWINEVENTHOOK,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GetForegroundWindow, GetPropW, GetWindowThreadProcessId, PostMessageW, RemovePropW, SetPropW,
-    EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
+    CHILDID_SELF, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPSTART,
+    OBJID_CLIENT, WINEVENT_OUTOFCONTEXT,
 };
 
 use super::tree::{self, A11yNode, A11yTree, Pushed, ROOT};
 use super::ActionQueue;
 use crate::dispatch::Input;
 use crate::event::A11yAction;
+use crate::geom::{RectP, SizeP};
 use crate::host::window::{self, Sys, WinHost};
 use crate::host::WM_OLED_A11Y;
-use crate::node::{Actions, NodeFlags, NodeId, NodeValue, Role};
+use crate::node::{Actions, Frame, NodeFlags, NodeId, NodeValue, Role};
+use crate::widgets::menu;
 
 /// The window property that holds a window's bridge.
 const PROP: PCWSTR = w!("oled-ui.a11y");
@@ -54,12 +64,15 @@ const TOOLKIT: &str = "oled-ui";
 /// A window's bridge.
 struct Bridge {
     hwnd: HWND,
-    /// The app's id: the root's automation id.
+    /// The app's id: the root's automation id (POPUP_ID for a popup).
     app: &'static str,
     adapter: RefCell<Adapter>,
     st: RefCell<State>,
     /// Shared with the action handler.
     queue: Arc<ActionQueue>,
+    /// A menu or list popup's tree, which its owner hands over at each change (after_menus); None for a kit window,
+    /// whose tree is its host's last layout.
+    popup: Option<RefCell<A11yTree>>,
 }
 
 /// What the bridge knows of its client.
@@ -73,6 +86,10 @@ struct State {
     pushed: Pushed,
     /// The focus watches (watch_focus), from the first WM_GETOBJECT on.
     hooks: Vec<HWINEVENTHOOK>,
+    /// A kit window: one of its menus is open, and the menu holds the keyboard focus a client sees.
+    menu_open: bool,
+    /// A popup: it is the innermost menu level, the one that holds the keyboard.
+    popup_focus: bool,
 }
 
 impl Drop for State {
@@ -85,25 +102,40 @@ impl Drop for State {
 }
 
 impl Bridge {
+    /// Whether the client must see the keyboard focus in this window: a kit window holds it (holds_focus) unless one of
+    /// its menus is open; a popup while it is the innermost menu level (its owner keeps the real focus and routes the
+    /// keys to it, as Windows' own menus do).
+    fn wants_focus(&self, st: &State) -> bool {
+        claims_focus(self.popup.is_some(), st, || has_focus(self.hwnd))
+    }
+
     /// Tells the adapter whether the window holds the keyboard focus, when that changed; the events go to `out`.
     fn sync_window_focus(&self, st: &mut State, ad: &mut Adapter, out: &mut Vec<QueuedEvents>) {
-        let focused = has_focus(self.hwnd);
+        let focused = self.wants_focus(st);
         if focused != st.window_focused {
             st.window_focused = focused;
             out.extend(ad.update_window_focus_state(focused));
         }
     }
 
-    /// Hands the client what changed since its copy (the whole tree after a placeholder); the events to raise. Nothing
-    /// while no client is connected, or when no node hash and not the focus changed.
+    /// A kit window's update after a layout, a focus move or a change of its menus (push).
     fn update(&self, host: &WinHost) -> Vec<QueuedEvents> {
+        let menu_open = menu::is_open(&host.disp.menus);
+        self.push(|st| st.menu_open = menu_open, || snapshot(host))
+    }
+
+    /// Notes what the window's focus depends on (`note`), then hands the client what changed since its copy (the whole
+    /// tree after a placeholder); the events to raise. Nothing while no client is connected, or when no node hash and
+    /// not the focus changed; `tree` is only made for a connected client.
+    fn push(&self, note: impl FnOnce(&mut State), tree: impl FnOnce() -> A11yTree) -> Vec<QueuedEvents> {
         let mut out = Vec::new();
         let (Ok(mut st), Ok(mut ad)) = (self.st.try_borrow_mut(), self.adapter.try_borrow_mut()) else { return out };
+        note(&mut st);
         if !st.live {
             return out;
         }
         self.sync_window_focus(&mut st, &mut ad, &mut out);
-        let tree = snapshot(host);
+        let tree = tree();
         if let Some(nodes) = st.pushed.changes(&tree) {
             let upd = update_of(&tree, nodes, !st.pushed.has_tree(), self.app);
             let mut applied = false;
@@ -133,6 +165,16 @@ impl Bridge {
 /// The tree of the window's last layout.
 fn snapshot(host: &WinHost) -> A11yTree {
     tree::build(&host.disp.frame, host.client_rect(), host.disp.state.focused)
+}
+
+/// Bridge::wants_focus: a popup's (`popup`) while it is the innermost menu level, a kit window's while it holds the
+/// focus (`holds`) and none of its menus is open.
+fn claims_focus(popup: bool, st: &State, holds: impl FnOnce() -> bool) -> bool {
+    if popup {
+        st.popup_focus
+    } else {
+        !st.menu_open && holds()
+    }
 }
 
 /// True when `hwnd` holds the keyboard focus (holds_focus).
@@ -194,6 +236,11 @@ pub(crate) fn on_created(host: &mut WinHost) {
 }
 
 fn attach(hwnd: HWND, app: &'static str) {
+    attach_bridge(hwnd, app, None);
+}
+
+/// The bridge of window `hwnd`; `popup` holds a popup's first tree (None for a kit window).
+fn attach_bridge(hwnd: HWND, app: &'static str, popup: Option<A11yTree>) {
     if of(hwnd).is_some() {
         return;
     }
@@ -202,7 +249,8 @@ fn attach(hwnd: HWND, app: &'static str) {
     let target = hwnd.0 as isize;
     let post = move || wake(HWND(target as *mut c_void), WAKE_ACTIONS);
     let adapter = Adapter::new(hwnd, false, Handler { queue: Arc::clone(&queue), post });
-    let b = Bridge { hwnd, app, adapter: RefCell::new(adapter), st: RefCell::default(), queue };
+    let popup = popup.map(RefCell::new);
+    let b = Bridge { hwnd, app, adapter: RefCell::new(adapter), st: RefCell::default(), queue, popup };
     let raw = Rc::into_raw(Rc::new(b));
     // SAFETY: our window, on its thread; the property holds the reference into_raw made until on_destroy takes it back.
     if unsafe { SetPropW(hwnd, PROP, Some(HANDLE(raw as *mut c_void))) }.is_err() {
@@ -254,17 +302,23 @@ pub(crate) fn on_getobject(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> Option<LRESULT
         let mut ad = b.adapter.try_borrow_mut().ok()?;
         if !st.live {
             // Still inactive: the adapter only notes the window's focus and raises nothing.
-            st.window_focused = has_focus(hwnd);
+            st.window_focused = b.wants_focus(&st);
             let _ = ad.update_window_focus_state(st.window_focused);
         }
-        let mut act = Activation { hwnd, app: b.app, tree: None };
+        // A popup's tree is the one its owner handed over: it never needs the placeholder.
+        let popup = b.popup.as_ref().map(|t| t.try_borrow().map_or_else(|_| empty_popup(), |t| t.clone()));
+        let is_popup = popup.is_some();
+        let mut act = Activation { hwnd, app: b.app, tree: None, popup };
         let found = ad.handle_wm_getobject(wp, lp, &mut act);
         if let Some(t) = act.tree.take() {
             st.pushed.commit(&t);
         }
         if found.is_some() && !st.live {
             st.live = true;
-            st.hooks = watch_focus();
+            // A popup's focus follows its owner's menus (after_menus): it needs no watch.
+            if !is_popup {
+                st.hooks = watch_focus();
+            }
             if !st.pushed.has_tree() {
                 wake(hwnd, WAKE_TREE);
             }
@@ -290,6 +344,87 @@ pub(crate) fn on_action(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
     });
     LRESULT(0)
+}
+
+/// A popup's automation id (its root's).
+const POPUP_ID: &str = "menu";
+
+/// A popup's tree before its owner hands one over: the bare menu.
+fn empty_popup() -> A11yTree {
+    tree::build_popup(&Frame::new(), RectP::EMPTY, None, Role::Menu)
+}
+
+/// A menu or list popup was made (host::menu::create): its bridge, lazy until a client asks, with the bare menu until
+/// its owner hands its tree over. Made right after CreateWindowExW returns, with no state borrowed.
+pub(crate) fn attach_popup(hwnd: HWND) {
+    attach_bridge(hwnd, POPUP_ID, Some(empty_popup()));
+}
+
+/// After the owner's menus changed (host::menu::apply): each popup that has its window gets its level's tree
+/// (widgets::menu::level_frame) and holds the keyboard while it is the innermost menu level; then the owner's own
+/// update, which gives the focus up while a menu is open. The events are raised once the host's borrow has ended.
+pub(crate) fn after_menus(host: &mut WinHost) {
+    let mut events = Vec::new();
+    let stack = &host.disp.menus;
+    let keys = stack.menus.last().map(|l| l.id);
+    for p in &stack.windows.popups {
+        let (Some(w), Some(level)) = (p.hwnd, stack.level(p.menu)) else { continue };
+        let Some(b) = of(w) else { continue };
+        let Some(cell) = b.popup.as_ref() else { continue };
+        let size = level.layout.as_ref().map_or_else(SizeP::default, |l| l.size);
+        let panel = RectP::wh(0, 0, size.w, size.h);
+        let role = if level.list { Role::List } else { Role::Menu };
+        let t = tree::build_popup(&menu::level_frame(level), panel, menu::level_focus(level), role);
+        if let Ok(mut held) = cell.try_borrow_mut() {
+            *held = t.clone();
+        }
+        let focused = keys == Some(p.menu);
+        events.extend(b.push(|st| st.popup_focus = focused, || t));
+    }
+    if let Some(b) = of(host.hwnd) {
+        events.extend(b.update(host));
+    }
+    raise_later(host, events);
+}
+
+/// A popup was shown: a client hears that a menu opened, as from Windows' own menus, and reads it from its window.
+pub(crate) fn popup_shown(hwnd: HWND) {
+    // SAFETY: a window of this thread; listeners get the event out of context.
+    unsafe { NotifyWinEvent(EVENT_SYSTEM_MENUPOPUPSTART, hwnd, OBJID_CLIENT.0, CHILDID_SELF as i32) };
+}
+
+/// A popup is about to be destroyed: a client hears that the menu closed.
+pub(crate) fn popup_closing(hwnd: HWND) {
+    // SAFETY: as popup_shown.
+    unsafe { NotifyWinEvent(EVENT_SYSTEM_MENUPOPUPEND, hwnd, OBJID_CLIENT.0, CHILDID_SELF as i32) };
+}
+
+/// WM_OLED_A11Y on a popup: the requests its client queued, oldest first; the next request wakes the popup again.
+pub(crate) fn popup_requests(hwnd: HWND) -> Vec<(NodeId, A11yAction)> {
+    of(hwnd).map_or_else(Vec::new, |b| b.queue.drain())
+}
+
+/// The owner could not take the requests now: they wait, and the next request wakes the popup again.
+pub(crate) fn popup_requests_wait(hwnd: HWND) {
+    if let Some(b) = of(hwnd) {
+        b.queue.post_failed();
+    }
+}
+
+/// WM_DESTROY of a popup: as on_destroy, at once (a popup's procedure runs with no state borrowed).
+pub(crate) fn popup_destroyed(hwnd: HWND) {
+    // SAFETY: our window's own property; once removed nothing reads it again.
+    let Ok(p) = (unsafe { RemovePropW(hwnd, PROP) }) else { return };
+    if p.0.is_null() {
+        return;
+    }
+    // SAFETY: the reference attach_bridge stored in the property, taken back once (the property is gone).
+    let b = unsafe { Rc::from_raw(p.0 as *const Bridge) };
+    b.queue.close();
+    if b.st.try_borrow().is_ok_and(|st| st.live) {
+        // SAFETY: WM_DESTROY of our window: a null provider tells UIA to release the window's providers.
+        let _ = unsafe { UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None::<&IRawElementProviderSimple>) };
+    }
 }
 
 /// Starts watching the keyboard focus (out of context: no code is loaded into any other process). The hooks Windows
@@ -337,16 +472,24 @@ fn thread_windows() -> Vec<HWND> {
     out
 }
 
-/// The lazy activation: the first WM_GETOBJECT builds the whole tree from the window's last layout.
+/// The lazy activation: the first WM_GETOBJECT builds the whole tree from the window's last layout (a popup's from the
+/// tree its owner handed over).
 struct Activation {
     hwnd: HWND,
     app: &'static str,
     /// The tree handed over.
     tree: Option<A11yTree>,
+    /// A popup's tree.
+    popup: Option<A11yTree>,
 }
 
 impl ActivationHandler for Activation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        if let Some(tree) = self.popup.take() {
+            let upd = update_of(&tree, tree.nodes.iter().collect(), true, self.app);
+            self.tree = Some(tree);
+            return Some(upd);
+        }
         // A WM_GETOBJECT sent while a handler of the window runs finds its state borrowed: the client gets a
         // placeholder and the tree follows by WM_OLED_A11Y.
         let tree = window::with_host(self.hwnd, |h| snapshot(h))?;
@@ -513,6 +656,10 @@ fn node_of(n: &A11yNode, app: &'static str) -> Node {
     }
     if f.contains(NodeFlags::EXPANDABLE) || f.contains(NodeFlags::EXPANDED) {
         node.set_expanded(f.contains(NodeFlags::EXPANDED));
+        // A menu item that expands opens a submenu.
+        if n.role == Role::MenuItem {
+            node.set_has_popup(HasPopup::Menu);
+        }
     }
     if selectable(n.role) || f.contains(NodeFlags::SELECTED) {
         node.set_selected(f.contains(NodeFlags::SELECTED));
@@ -640,6 +787,36 @@ mod tests {
         assert!(get(id(4)).is_disabled());
         assert_eq!(get(id(5)).live(), Some(Live::Polite));
         assert_eq!(get(id(6)).level(), Some(1), "0-based in AccessKit");
+    }
+
+    #[test]
+    fn an_open_menu_holds_the_focus_a_client_sees() {
+        let mut st = State::default();
+        assert!(claims_focus(false, &st, || true) && !claims_focus(false, &st, || false));
+        st.menu_open = true;
+        assert!(!claims_focus(false, &st, || true), "the owner gives it up while one of its menus is open");
+        assert!(!claims_focus(true, &st, || true), "a popup only while it is the innermost level");
+        st.popup_focus = true;
+        assert!(claims_focus(true, &st, || false), "a popup never holds the real focus: its owner does");
+    }
+
+    #[test]
+    fn a_submenu_item_opens_a_menu() {
+        let r = RectP::wh(0, 4, 200, 28);
+        let id = |s| NodeId::new(WidgetId(0), s);
+        let mut f = Frame::new();
+        let sub = KitNode::new(id(1), Role::MenuItem, r).label(Text::from("Sort by"));
+        f.push(sub.flags(NodeFlags::EXPANDABLE).actions(Actions::CLICK | Actions::EXPAND | Actions::COLLAPSE));
+        let row = KitNode::new(id(2), Role::Row, r).label(Text::from("Docs")).flags(NodeFlags::EXPANDABLE);
+        f.push(row);
+        let t = tree::build_popup(&f, RectP::wh(0, 0, 200, 40), Some(id(1)), Role::Menu);
+        let u = update_of(&t, t.nodes.iter().collect(), true, POPUP_ID);
+        let get = |i: NodeId| &u.nodes.iter().find(|(k, _)| *k == ak(i)).expect("in the update").1;
+        assert_eq!((get(ROOT).role(), get(ROOT).author_id(), u.focus), (AkRole::Menu, Some(POPUP_ID), ak(id(1))));
+        let s = get(id(1));
+        assert_eq!((s.role(), s.has_popup(), s.is_expanded()), (AkRole::MenuItem, Some(HasPopup::Menu), Some(false)));
+        assert!(s.supports_action(Action::Expand) && s.supports_action(Action::Click));
+        assert_eq!(get(id(2)).has_popup(), None, "a tree row expands in place");
     }
 
     #[test]

@@ -12,11 +12,11 @@
 use crate::command::{CommandId, CommandTable};
 use crate::cx::{Anchor, Env, MenuId, MenuItem, PaintCx};
 use crate::dispatch::Effect;
-use crate::event::{Event, Key, Mods};
+use crate::event::{A11yAction, Event, Key, Mods};
 use crate::geom::{PointP, RectP, Scale, SizeP};
 use crate::glyph::Glyph;
 use crate::model::Align;
-use crate::node::{NodeId, Text, WidgetId};
+use crate::node::{Actions, Focusable, Frame, Node, NodeFlags, NodeId, NodeValue, Role, Text, WidgetId};
 use crate::strings::UiLang;
 use crate::text::{TextEngine, Trim};
 use crate::theme::{Ink, Tokens, TypeRole};
@@ -638,6 +638,141 @@ pub(crate) fn resolve(stack: &mut MenuStack, cmds: &CommandTable, env: &Env<'_>,
 /// True while a menu (not a list popup) is open.
 pub(crate) fn is_open(stack: &MenuStack) -> bool {
     !stack.menus.is_empty()
+}
+
+/// The separator between a disabled item's reason and its chord in the item's accessible description.
+const DESC_SEP: &str = " \u{b7} "; // lint: not UI
+
+/// The node of row `row` in its popup's tree (level_frame): slot row + 1; the level itself is the tree's root.
+pub(crate) const fn row_node(row: usize) -> NodeId {
+    NodeId::new(WidgetId(0), row as u32 + 1)
+}
+
+/// The row of a node of a popup's tree.
+fn node_row(n: NodeId) -> Option<usize> {
+    (n.owner() == WidgetId(0) && n.slot() > 0).then(|| n.slot() as usize - 1)
+}
+
+/// An item's accessible description: its reason, then its chord ("Nothing to paste \u{b7} Ctrl+V").
+fn describe(note: Option<&Text>, chord: Option<&Text>) -> Option<Text> {
+    match (note, chord) {
+        (None, None) => None,
+        (Some(t), None) | (None, Some(t)) => Some(t.clone()),
+        (Some(n), Some(c)) => Some(Text::from(format!("{n}{DESC_SEP}{c}"))), // lint: not UI
+    }
+}
+
+/// What level `l`'s popup window serves a UI Automation client (host::a11y): one node per row, in the panel's
+/// coordinates. An item is a MenuItem (a MenuItemCheckBox when it can be checked, a ListItem in a list) named by its
+/// label, disabled and checked as it shows, with its reason and its chord as the description, and Click while it is
+/// enabled; a submenu row is an expandable MenuItem, expanded while its submenu is open, with Click, Expand and
+/// Collapse; a header is a Label, a separator a Separator. Items and submenus carry their place among them ("2 of 6");
+/// a list's lit row is selected. Empty until the level is laid out.
+#[cfg_attr(not(feature = "a11y"), allow(dead_code))]
+pub(crate) fn level_frame(l: &Level) -> Frame {
+    let mut f = Frame::new();
+    let Some(layout) = l.layout.as_ref() else { return f };
+    let count = layout.rows.iter().filter(|r| r.kind.selectable()).count() as u32;
+    let lit = if l.list { l.hover.or(l.highlight) } else { l.highlight };
+    let focus = if l.list { Focusable::No } else { Focusable::Roving };
+    let mut index = 0;
+    for (i, row) in layout.rows.iter().enumerate() {
+        let (id, rect) = (row_node(i), RectP::wh(0, row.top, layout.size.w, row.h));
+        let node = match &row.kind {
+            RowKind::Item { label, chord, enabled, checked, note, .. } => {
+                index += 1;
+                let role = match (l.list, checked) {
+                    (true, _) => Role::ListItem,
+                    (false, Some(_)) => Role::MenuItemCheckBox,
+                    (false, None) => Role::MenuItem,
+                };
+                let mut flags = NodeFlags::default();
+                if !enabled {
+                    flags = flags | NodeFlags::DISABLED;
+                }
+                if *checked == Some(true) {
+                    flags = flags | NodeFlags::CHECKED;
+                }
+                if l.list && lit == Some(i) {
+                    flags = flags | NodeFlags::SELECTED;
+                }
+                let mut n = Node::new(id, role, rect).label(label.clone()).flags(flags).focus(focus);
+                n = n.value(NodeValue::Position { index, count });
+                if *enabled {
+                    n = n.actions(Actions::CLICK);
+                }
+                match describe(note.as_ref(), chord.as_ref()) {
+                    Some(d) => n.description(d),
+                    None => n,
+                }
+            }
+            RowKind::Submenu { label, .. } => {
+                index += 1;
+                let flags = if l.child == Some(i) {
+                    NodeFlags::EXPANDABLE | NodeFlags::EXPANDED
+                } else {
+                    NodeFlags::EXPANDABLE
+                };
+                let n = Node::new(id, Role::MenuItem, rect).label(label.clone()).flags(flags).focus(focus);
+                n.value(NodeValue::Position { index, count })
+                    .actions(Actions::CLICK | Actions::EXPAND | Actions::COLLAPSE)
+            }
+            RowKind::Header(label) => Node::new(id, Role::Label, rect).label(label.clone()),
+            RowKind::Separator => Node::new(id, Role::Separator, rect),
+        };
+        f.push(node);
+    }
+    f
+}
+
+/// The node a client finds focused in level `l`'s popup: a menu's lit row (a list's keys stay with its caller).
+#[cfg_attr(not(feature = "a11y"), allow(dead_code))]
+pub(crate) fn level_focus(l: &Level) -> Option<NodeId> {
+    if l.list {
+        return None;
+    }
+    l.highlight.filter(|h| l.layout.as_ref().is_some_and(|x| x.selectable(*h))).map(row_node)
+}
+
+/// A UI Automation client's request on node `node` of level `menu`'s popup (level_frame): Click takes the row as Enter
+/// does (an enabled item sends its command, a submenu opens with its first row lit, a list row is picked), Focus lights
+/// the row (closing the submenus beyond its level), Expand opens a submenu, Collapse closes it. A request for a node the
+/// level does not have, or that its row does not take, does nothing.
+#[cfg_attr(not(feature = "a11y"), allow(dead_code))]
+pub(crate) fn a11y_request(
+    stack: &mut MenuStack,
+    menu: MenuId,
+    node: NodeId,
+    action: &A11yAction,
+    fx: &mut Vec<Effect>,
+) {
+    let Some(row) = node_row(node) else { return };
+    if stack.lists.iter().any(|l| l.id == menu) {
+        if *action == A11yAction::Click {
+            stack.activate(menu, row, true, fx);
+        }
+        return;
+    }
+    let Some(at) = stack.menus.iter().position(|l| l.id == menu) else { return };
+    let Some(kind) = stack.menus[at].rows().get(row).map(|r| &r.kind) else { return };
+    let (sub, selectable) = (matches!(kind, RowKind::Submenu { .. }), kind.selectable());
+    let open = stack.menus[at].child == Some(row);
+    match action {
+        A11yAction::Click => stack.activate(menu, row, true, fx),
+        A11yAction::Focus if selectable => {
+            stack.truncate(at + 1);
+            stack.pending = None;
+            stack.menus[at].highlight = Some(row);
+            stack.touch();
+        }
+        A11yAction::Expand if sub && !open => stack.open_sub(at, row, true),
+        A11yAction::Collapse if sub && open => {
+            stack.truncate(at + 1);
+            stack.menus[at].highlight = Some(row);
+            stack.touch();
+        }
+        _ => {}
+    }
 }
 
 /// What a press does while menus are open.
@@ -1419,5 +1554,106 @@ mod tests {
         assert_eq!((l2.rows[0].h, l2.rows[2].h, l2.text_x), (56, 25, 72));
         // One menu open stays inside its share of the budget: 1 MiB of pixels even at 200 %.
         assert!(l2.size.w as i64 * l2.size.h as i64 * 4 <= 1 << 20, "{:?}", l2.size);
+    }
+    /// Row `row` of `f` as (role, name, flags, description, value, actions).
+    fn row_of(f: &Frame, row: usize) -> (Role, String, u16, Option<String>, Option<NodeValue>, u16) {
+        let n = f.get(row_node(row)).expect("a node per row");
+        let name = match &n.label {
+            crate::node::Label::Text(t) => t.to_string(),
+            crate::node::Label::None => String::new(),
+        };
+        (n.role, name, n.flags.0, n.description.as_ref().map(|d| d.to_string()), n.value.clone(), n.actions.0)
+    }
+
+    #[test]
+    fn a_levels_popup_serves_its_rows_to_ui_automation() {
+        let mut h = harness();
+        let check = |id: u32, label: &'static str, on: bool| MenuItem::Custom {
+            id: CommandId(id),
+            label: Text::from(label),
+            glyph: None,
+            chord: on.then(|| Text::from("Ctrl+H")),
+            enabled: true,
+            checked: Some(on),
+            note: None,
+            danger: false,
+        };
+        let paste = MenuItem::Custom {
+            id: PASTE,
+            label: Text::from("Paste"),
+            glyph: None,
+            chord: Some(Text::from("Ctrl+V")),
+            enabled: false,
+            checked: None,
+            note: Some(Text::from("Nothing to paste")),
+            danger: false,
+        };
+        let sort = MenuItem::Submenu {
+            label: Text::from("Sort by"),
+            glyph: None,
+            items: vec![custom(NAME, "Name", true), custom(DATE, "Date", true)],
+        };
+        let items = vec![
+            MenuItem::Command(CUT),
+            paste,
+            check(40, "Hidden items", true),
+            check(41, "Status bar", false),
+            MenuItem::Separator,
+            MenuItem::Header(Text::from("View")),
+            sort,
+        ];
+        opened(stack(&mut h), MenuId(77), items, Anchor::Point(PointP { x: 60, y: 20 }), Some(opener()));
+        h.hover(PointL { x: 590, y: 390 }); // any input lays the new menu out
+        let level = stack(&mut h).menus[0].clone();
+        let f = level_frame(&level);
+        let (click, sub) = (Actions::CLICK.0, (Actions::CLICK | Actions::EXPAND | Actions::COLLAPSE).0);
+        let at = |index| Some(NodeValue::Position { index, count: 5 });
+        let ctrl_x = Chord::parse("Ctrl+X").unwrap().label(UiLang::EN);
+        assert_eq!(f.len(), 7, "a node per row");
+        assert_eq!(row_of(&f, 0), (Role::MenuItem, "Cut".into(), 0, Some(ctrl_x), at(1), click), "the table's chord");
+        let reason = Some("Nothing to paste \u{b7} Ctrl+V".to_string());
+        assert_eq!(row_of(&f, 1), (Role::MenuItem, "Paste".into(), NodeFlags::DISABLED.0, reason, at(2), 0));
+        let on =
+            (Role::MenuItemCheckBox, "Hidden items".into(), NodeFlags::CHECKED.0, Some("Ctrl+H".into()), at(3), click);
+        assert_eq!(row_of(&f, 2), on);
+        assert_eq!(row_of(&f, 3), (Role::MenuItemCheckBox, "Status bar".into(), 0, None, at(4), click));
+        assert_eq!(row_of(&f, 4), (Role::Separator, String::new(), 0, None, None, 0));
+        assert_eq!(row_of(&f, 5), (Role::Label, "View".into(), 0, None, None, 0));
+        assert_eq!(row_of(&f, 6), (Role::MenuItem, "Sort by".into(), NodeFlags::EXPANDABLE.0, None, at(5), sub));
+        let band = level.layout.as_ref().map(|l| (l.rows[6].top, l.rows[6].h, l.size.w)).unwrap();
+        assert_eq!(f.get(row_node(6)).unwrap().rect, RectP::wh(0, band.0, band.2, band.1), "panel coordinates");
+        assert!(f.iter().all(|n| n.role == Role::Label || n.role == Role::Separator || n.focus == Focusable::Roving));
+        assert_eq!(level_focus(&level), None, "nothing lit yet");
+        // The lit row is the focus; the submenu that opens marks its row expanded and has the next tree.
+        h.key("End");
+        assert_eq!(level_focus(&stack(&mut h).menus[0]), Some(row_node(6)));
+        h.key("Right");
+        let open = NodeFlags::EXPANDABLE.0 | NodeFlags::EXPANDED.0;
+        assert_eq!(row_of(&level_frame(&stack(&mut h).menus[0]), 6).2, open);
+        let inner = stack(&mut h).menus[1].clone();
+        let at2 = Some(NodeValue::Position { index: 2, count: 2 });
+        assert_eq!(row_of(&level_frame(&inner), 1), (Role::MenuItem, "Date".into(), 0, None, at2, click));
+        assert_eq!(level_focus(&inner), Some(row_node(0)), "the keyboard lit its first row");
+    }
+
+    #[test]
+    fn a_list_popup_serves_its_rows_and_a_client_picks_one() {
+        let mut h = harness();
+        h.click(PointL { x: 60, y: 20 }).key("Ctrl+L").key("Down");
+        let list = stack(&mut h).lists[0].clone();
+        let f = level_frame(&list);
+        let at = |index| Some(NodeValue::Position { index, count: 3 });
+        let click = Actions::CLICK.0;
+        assert_eq!(row_of(&f, 0), (Role::ListItem, "alpha".into(), 0, None, at(1), click));
+        assert_eq!(row_of(&f, 1), (Role::ListItem, "beta".into(), NodeFlags::SELECTED.0, None, at(2), click));
+        assert!(f.iter().all(|n| n.focus == Focusable::No), "the keys stay with the caller");
+        assert_eq!(level_focus(&list), None);
+        let mut fx = Vec::new();
+        a11y_request(stack(&mut h), list.id, row_node(2), &A11yAction::Focus, &mut fx);
+        assert!(take_events(stack(&mut h)).is_empty(), "a list row takes no focus");
+        a11y_request(stack(&mut h), list.id, row_node(2), &A11yAction::Click, &mut fx);
+        let picked = Event::ListPicked { menu: list.id, index: 2 };
+        assert_eq!(take_events(stack(&mut h)), vec![(Some(opener()), picked)]);
+        assert!(stack(&mut h).lists.is_empty() && fx.contains(&Effect::CloseMenus));
     }
 }
