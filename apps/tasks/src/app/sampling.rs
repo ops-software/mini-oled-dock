@@ -15,13 +15,13 @@ use super::options::TasksOptions;
 use crate::engine::cadence::{self, Control, Refresh};
 use crate::engine::frame::Frame;
 use crate::engine::host::{default_samplers, FrameSink, HostStats, SamplerHost};
-use crate::engine::need::{need_set, ViewNeeds};
+use crate::engine::need::{need_set, Strip, StripCells, ViewNeeds};
 use crate::model::view::{ColumnId, Page, ViewMode};
 use crate::ui::screen::{FrameReady, TIMER_SNAPSHOT_B};
 
 /// The columns of the beta, in the need set of every view (the column chooser is T8's).
-pub const DEFAULT_COLUMNS: [ColumnId; 5] =
-    [ColumnId::Name, ColumnId::Cpu, ColumnId::Memory, ColumnId::Io, ColumnId::Pid];
+pub const DEFAULT_COLUMNS: [ColumnId; 6] =
+    [ColumnId::Name, ColumnId::Status, ColumnId::Cpu, ColumnId::Memory, ColumnId::Io, ColumnId::Pid];
 
 /// The machine's CPU load under which the idle rule may slow the sampler down.
 const CALM_CPU_PCT: f32 = 10.0;
@@ -237,16 +237,31 @@ pub struct ControlInputs {
     pub machine_cpu_pct: f32,
     pub mode: ViewMode,
     pub windows_rows_visible: bool,
+    /// The page on show.
+    pub page: Page,
+    /// The cells of the resource strip on Processes.
+    pub cells: StripCells,
 }
+
+/// The resources the Performance list shows at all times: the processor (its per-processor loads and its speed in the
+/// first line), the memory, and the disks and adapters it lists and opens pages for.
+const PERFORMANCE_LIST: [Strip; 4] = [Strip::Cpu, Strip::Memory, Strip::Disk, Strip::Network];
 
 /// The sampler's control, pure. Windows, Hung and PerCore follow need_set exactly.
 pub fn control_of(i: &ControlInputs, o: &TasksOptions, now_ms: u64) -> Control {
     let minimised_or_cloaked = i.minimised || i.cloaked;
+    let mut cells = [Strip::Cpu; 5];
+    let shown = i.cells.fill(&mut cells);
+    let strips: &[Strip] = match i.page {
+        Page::Performance => &PERFORMANCE_LIST,
+        Page::Processes => &cells[..shown],
+        _ => &[],
+    };
     let need = need_set(&ViewNeeds {
-        page: Page::Processes,
+        page: i.page,
         mode: i.mode,
         columns: &DEFAULT_COLUMNS,
-        strips: &[],
+        strips,
         expanded: &[],
         windows_rows_visible: i.windows_rows_visible,
         verdict_on: false,
@@ -377,8 +392,85 @@ mod tests {
         assert!(!grouped.has(Need::Services));
         let open = control_of(&ControlInputs { windows_rows_visible: true, ..inputs() }, &o, 0).need;
         assert!(open.has(Need::Services));
+        // The Status column shows in every mode: it needs the window list for the not-responding check.
         for mode in [ViewMode::Tree, ViewMode::List] {
-            assert!(!control_of(&ControlInputs { mode, ..inputs() }, &o, 0).need.has(Need::Windows));
+            let need = control_of(&ControlInputs { mode, ..inputs() }, &o, 0).need;
+            assert!(need.has(Need::Windows) && need.has(Need::Hung), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_defaults_bring_no_system_data() {
+        let o = TasksOptions::default();
+        let d = ControlInputs::default();
+        assert_eq!((d.page, d.cells), (Page::Processes, StripCells::NONE));
+        for mode in [ViewMode::Grouped, ViewMode::Tree, ViewMode::List] {
+            let need = control_of(&ControlInputs { mode, ..inputs() }, &o, 0).need;
+            assert!(!need.has(Need::Disks) && !need.has(Need::Nics) && !need.has(Need::CpuFacts), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_strip_cells_and_the_page_set_the_system_needs() {
+        let o = TasksOptions::default();
+        let need = |i: ControlInputs| control_of(&i, &o, 0).need;
+        let disk = need(ControlInputs { cells: StripCells::NONE.with(Strip::Disk), ..inputs() });
+        assert!(disk.has(Need::Disks) && !disk.has(Need::Nics) && !disk.has(Need::CpuFacts));
+        let net = need(ControlInputs { cells: StripCells::NONE.with(Strip::Network), ..inputs() });
+        assert!(net.has(Need::Nics) && !net.has(Need::Disks));
+        let cpu = need(ControlInputs { cells: StripCells::NONE.with(Strip::Cpu), ..inputs() });
+        assert!(cpu.has(Need::CpuFacts) && !cpu.has(Need::Disks) && !cpu.has(Need::Nics));
+        let mem = need(ControlInputs { cells: StripCells::NONE.with(Strip::Memory), ..inputs() });
+        assert!(!mem.has(Need::Disks) && !mem.has(Need::Nics) && !mem.has(Need::CpuFacts));
+        // A shown strip reads the hung apps in the list and tree views too.
+        let cells = StripCells::NONE.with(Strip::Memory);
+        let list = need(ControlInputs { mode: ViewMode::List, cells, ..inputs() });
+        assert!(list.has(Need::Hung) && list.has(Need::Windows));
+        // Performance lists the processor with its speed, the memory, the disks and the adapters, whatever the strip says.
+        let perf = need(ControlInputs { page: Page::Performance, ..inputs() });
+        assert!(perf.has(Need::CpuFacts) && perf.has(Need::PerCore));
+        assert!(perf.has(Need::Disks) && perf.has(Need::Nics));
+        // Other pages ignore the cells.
+        let all = StripCells::ALL.iter().fold(StripCells::NONE, |s, x| s.with(*x));
+        for page in [Page::Details, Page::Services] {
+            let n = need(ControlInputs { page, cells: all, ..inputs() });
+            assert!(!n.has(Need::Disks) && !n.has(Need::Nics) && !n.has(Need::CpuFacts), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn the_performance_page_carries_the_disk_and_adapter_needs_and_other_pages_drop_them() {
+        let o = TasksOptions::default();
+        let perf = control_of(&ControlInputs { page: Page::Performance, ..inputs() }, &o, 0).need;
+        assert!(perf.has(Need::Disks) && perf.has(Need::Nics));
+        for page in [Page::Details, Page::Services, Page::Processes] {
+            let n = control_of(&ControlInputs { page, ..inputs() }, &o, 0).need;
+            assert!(!n.has(Need::Disks) && !n.has(Need::Nics), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn the_details_page_reads_the_processes_and_the_hung_windows_and_nothing_of_the_system() {
+        let o = TasksOptions::default();
+        let n = control_of(&ControlInputs { page: Page::Details, mode: ViewMode::List, ..inputs() }, &o, 0).need;
+        assert!(n.has(Need::Procs) && n.has(Need::Hung) && n.has(Need::Windows), "the Status column needs them");
+        assert!(!n.has(Need::PerCore) && !n.has(Need::Services), "no per-core times, no service list");
+    }
+
+    #[test]
+    fn system_data_stops_with_the_window() {
+        use crate::engine::cadence::period_ms;
+        let o = TasksOptions::default();
+        let all = StripCells::ALL.iter().fold(StripCells::NONE, |s, x| s.with(*x));
+        let i = ControlInputs { cells: all, ..inputs() };
+        assert_eq!(period_ms(&control_of(&i, &o, 0), false), Some(1000));
+        for stopped in [
+            ControlInputs { minimised: true, ..i },
+            ControlInputs { cloaked: true, ..i },
+            ControlInputs { display_off: true, ..i },
+            ControlInputs { paused: true, ..i },
+        ] {
+            assert_eq!(period_ms(&control_of(&stopped, &o, 0), false), None, "{stopped:?}");
         }
     }
 

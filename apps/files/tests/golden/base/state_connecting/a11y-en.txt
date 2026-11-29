@@ -5,14 +5,20 @@ TabList
 Button "Back · Alt+←" [disabled]
 Button "Forward · Alt+→" [disabled]
 Button "Up · Alt+↑" [disabled]
-Button "New" [focusable]
-Button "Sort" [focusable]
-Button "View" [focusable]
-Button "More" [focusable]
+Button "Search in share" [focusable]
+SearchInput "Search this folder" [focusable] ""
 Toolbar "Path"
   Link "\\\\made-up-server\\share" [focusable]
   Button "Subfolders"
   Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [disabled]
+  Button "Copy" [disabled]
+  Button "Paste" [disabled]
+  Button "Rename" [disabled]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable]
 ColumnHeader "Name" [focusable]
 ColumnHeader "Date modified" [focusable]
 ColumnHeader "Type" [focusable]

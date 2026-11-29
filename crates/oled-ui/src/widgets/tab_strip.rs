@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use super::paint::lerp_ink;
+use super::paint::{lerp_ink, paint_plate, PlateState};
 use crate::cx::{AnimId, Ease, EventCx, LayoutCx, PaintCx};
 use crate::event::{A11yAction, Event, Key, MouseButton, TimerId, WheelDelta};
 use crate::geom::{PointP, RectP};
@@ -51,6 +51,13 @@ const CLOSE_INSET: i32 = 4;
 const PLUS: i32 = 32;
 const WHEEL_STEP: i32 = 60;
 const SWEEP_H: i32 = 2;
+/// The click look: the widest tab, the plate's padding at its start and at its end, the gap between the art and the name
+/// and the close plate's glyph (logical px). The tab's height is the click control height.
+const CLICK_W_MAX: i32 = 208;
+const CLICK_PAD_START: i32 = 12;
+const CLICK_PAD_END: i32 = 6;
+const CLICK_ICON_GAP: i32 = 10;
+const CLICK_CLOSE_GLYPH: i32 = 12;
 
 /// Node slots: the group, the tabs from 1, the close plates from CLOSE_BASE, the "+" button.
 const CLOSE_BASE: u32 = 0x1_0000;
@@ -120,6 +127,10 @@ pub struct TabStrip {
     prev: Vec<(u64, i32)>,
     drag: Option<Drag>,
     sweeping: bool,
+    /// The click-language look: 32 px tabs up to 208 wide, no plate at rest, line glyphs.
+    click: bool,
+    /// For galleries and goldens: a tab painted as under the pointer.
+    look_hot: Option<usize>,
 }
 
 impl TabStrip {
@@ -141,7 +152,27 @@ impl TabStrip {
             prev: Vec::new(),
             drag: None,
             sweeping: false,
+            click: false,
+            look_hot: None,
         }
+    }
+
+    /// For galleries and goldens: paints tab `i` as under the pointer (None: none).
+    pub fn preview_hot_tab(&mut self, i: Option<usize>) {
+        self.look_hot = i;
+    }
+
+    /// The strip in the click-language look (spec 5.2 "Tab"): tabs of the click control height and at most 208 wide, the
+    /// art and the name with 12 / 10 / 6 px of room, no plate at rest, the active tab on its own plate and rim, the close
+    /// plate and the "+" button in line glyphs. The default look is unchanged.
+    pub fn with_click_look(mut self) -> TabStrip {
+        self.click = true;
+        self
+    }
+
+    /// Switches the click-language look on or off.
+    pub fn set_click_look(&mut self, on: bool) {
+        self.click = on;
     }
 
     /// The strip with its tabs from the start (a screen builds its widgets before it has an EventCx).
@@ -168,6 +199,22 @@ impl TabStrip {
         self.drag = None;
         self.sync_sweep(cx);
         cx.relayout();
+    }
+
+    /// The plate of the tab with that key, in physical px (scroll applied), after the last layout.
+    pub fn tab_rect(&self, key: u64) -> Option<RectP> {
+        self.index_of(key).and_then(|i| self.rects.get(i).copied())
+    }
+
+    /// The close plate of the tab with that key, in physical px, after the last layout.
+    pub fn close_plate(&self, key: u64, scale: crate::geom::Scale) -> Option<RectP> {
+        let r = self.tab_rect(key)?;
+        Some(Self::close_rect(r, self.click, &|v| scale.px(v)))
+    }
+
+    /// The "+" button, in physical px, after the last layout.
+    pub fn plus_rect(&self) -> RectP {
+        self.plus
     }
 
     /// The selected tab's key.
@@ -325,9 +372,10 @@ impl TabStrip {
     }
 
     /// The close plate of a plate.
-    fn close_rect(plate: RectP, px: &dyn Fn(i32) -> i32) -> RectP {
+    fn close_rect(plate: RectP, click: bool, px: &dyn Fn(i32) -> i32) -> RectP {
         let s = px(CLOSE_PLATE);
-        RectP::wh(plate.r - px(CLOSE_INSET) - s, plate.t + (plate.h() - s) / 2, s, s)
+        let inset = if click { CLICK_PAD_END } else { CLOSE_INSET };
+        RectP::wh(plate.r - px(inset) - s, plate.t + (plate.h() - s) / 2, s, s)
     }
 
     /// Roving focus: the tabs, then the "+" button (index = tab count).
@@ -353,12 +401,13 @@ impl Widget for TabStrip {
     fn layout(&mut self, cx: &mut LayoutCx, rect: RectP) {
         let sz = cx.tokens().size.clone();
         let (margin, gap, plus_w) = (cx.px(MARGIN), cx.px(GAP), cx.px(PLUS));
-        let th = cx.px(sz.tab_h);
+        let th = cx.px(if self.click { sz.click_h } else { sz.tab_h });
+        let tab_max = if self.click { CLICK_W_MAX } else { sz.tab_w_max };
         let y = rect.t + (rect.h() - th) / 2;
         let left = rect.l + margin;
         let n = self.tabs.len();
         let room = (rect.w() - 2 * margin - plus_w - gap).max(0);
-        self.widths = tab_widths(n, room, gap, cx.px(sz.tab_w_min), cx.px(sz.tab_w_max));
+        self.widths = tab_widths(n, room, gap, cx.px(sz.tab_w_min), cx.px(tab_max));
         let content = self.widths.iter().sum::<i32>() + gap * (n as i32 - 1).max(0);
         let overflow = content > room;
         let view_w = if overflow { room } else { content };
@@ -423,7 +472,7 @@ impl Widget for TabStrip {
                 node = node.description(tip.clone());
             }
             cx.push(node);
-            let close = Self::close_rect(*r, &|v| cx.px(v)).intersect(self.view);
+            let close = Self::close_rect(*r, self.click, &|v| cx.px(v)).intersect(self.view);
             if !close.is_empty() {
                 let name = lang.kit(k::KIT_CLOSE_TAB);
                 cx.push(
@@ -460,36 +509,54 @@ impl Widget for TabStrip {
         let phase = sweep - sweep.floor();
         let dragged = self.drag.map(|d| d.from);
         let one = cx.px(1).max(1);
+        let click = self.click;
 
         let plate = |cx: &mut PaintCx, i: usize, r: RectP| {
             let t = &self.tabs[i];
             let (id, close) = (self.tab_node(i), self.close_node(i));
-            let hover = cx.hover_t(id).max(cx.hover_t(close));
+            let forced = if self.look_hot == Some(i) { 1.0 } else { 0.0 };
+            let hover = cx.hover_t(id).max(cx.hover_t(close)).max(forced);
             let active = t.key == self.selected;
-            if cx.pressed(id) || dragged == Some(i) {
+            if click {
+                if cx.pressed(id) || dragged == Some(i) {
+                    cx.fill(r, radius, c.fill_press);
+                } else if active {
+                    cx.fill(r, radius, c.fill_tab_active);
+                    cx.stroke(r, radius, one, c.rim_tab_active);
+                } else {
+                    cx.fill(r, radius, c.fill_hover.faded(hover));
+                }
+            } else if cx.pressed(id) || dragged == Some(i) {
                 cx.fill(r, radius, c.fill_press);
             } else if active {
                 cx.fill(r, radius, lerp_ink(c.fill_control, c.fill_control_hot, hover));
             } else {
                 cx.fill(r, radius, lerp_ink(Ink { a: 0, ..c.fill_hover }, c.fill_hover, hover));
             }
-            if active {
+            if active && !click {
                 cx.stroke(r, radius, one, c.rim_control);
             }
             // The icon (or the Error glyph), then the label up to the close plate.
-            let (pad, icon) = (cx.px(PAD), cx.px(16));
+            let (pad, icon) = (cx.px(if click { CLICK_PAD_START } else { PAD }), cx.px(16));
+            let icon_gap = cx.px(if click { CLICK_ICON_GAP } else { ICON_GAP });
             let mut x = r.l + pad;
             let slot = RectP::wh(x, r.t + (r.h() - icon) / 2, icon, icon);
             if t.error {
                 cx.glyph(slot, Glyph::Error, c.accent_danger);
-                x += icon + cx.px(ICON_GAP);
+                x += icon + icon_gap;
             } else if let Some(img) = &t.icon {
                 cx.image(img, PointP { x: slot.l, y: slot.t }, icon, 255);
-                x += icon + cx.px(ICON_GAP);
+                x += icon + icon_gap;
             }
-            let close_r = Self::close_rect(r, &|v| cx.px(v));
+            let close_r = Self::close_rect(r, click, &|v| cx.px(v));
             let label = RectP { l: x, r: close_r.l - cx.px(2), ..r };
-            let ink = if active { c.fg_primary } else { lerp_ink(c.fg_secondary, c.fg_secondary_hot, hover) };
+            let ink = if active {
+                c.fg_primary
+            } else if click {
+                c.fg_secondary
+            } else {
+                lerp_ink(c.fg_secondary, c.fg_secondary_hot, hover)
+            };
             if label.w() > 0 {
                 cx.text_in(&t.label, TypeRole::Body, label, Align::Start, Trim::End, ink);
             }
@@ -506,10 +573,14 @@ impl Widget for TabStrip {
                         lerp_ink(Ink { a: 0, ..c.fill_hover }, c.fill_hover, ch),
                     );
                 }
-                let g = cx.px(CLOSE_GLYPH);
+                let g = cx.px(if click { CLICK_CLOSE_GLYPH } else { CLOSE_GLYPH });
                 let gr = RectP::wh(close_r.l + (close_r.w() - g) / 2, close_r.t + (close_r.h() - g) / 2, g, g);
-                let ink = lerp_ink(c.fg_secondary, c.fg_secondary_hot, ch);
-                cx.glyph(gr, Glyph::Close, Ink { a: (ink.a as f32 * show).round() as u32, ..ink });
+                let (shape, ink) = if click {
+                    (Glyph::LineClose, c.fg_secondary)
+                } else {
+                    (Glyph::Close, lerp_ink(c.fg_secondary, c.fg_secondary_hot, ch))
+                };
+                cx.glyph(gr, shape, Ink { a: (ink.a as f32 * show).round() as u32, ..ink });
             }
             // Busy: a 2 px line under the plate, a quarter of its width sweeping over SWEEP_PERIOD, or the whole line
             // when motion is reduced.
@@ -551,14 +622,21 @@ impl Widget for TabStrip {
         let id = self.plus_node();
         let hover = cx.hover_t(id);
         let pr = self.plus;
-        if cx.pressed(id) {
+        if click {
+            let state = if cx.pressed(id) { PlateState::Pressed } else { PlateState::Hover(hover) };
+            paint_plate(cx, pr, radius, state);
+        } else if cx.pressed(id) {
             cx.fill(pr, radius, c.fill_press);
         } else {
             cx.fill(pr, radius, lerp_ink(Ink { a: 0, ..c.fill_hover }, c.fill_hover, hover));
         }
         let g = cx.px(16);
         let gr = RectP::wh(pr.l + (pr.w() - g) / 2, pr.t + (pr.h() - g) / 2, g, g);
-        cx.glyph(gr, Glyph::Plus, lerp_ink(c.fg_secondary, c.fg_secondary_hot, hover));
+        if click {
+            cx.glyph(gr, Glyph::LinePlus, c.fg_secondary);
+        } else {
+            cx.glyph(gr, Glyph::Plus, lerp_ink(c.fg_secondary, c.fg_secondary_hot, hover));
+        }
         if cx.focused(id) {
             cx.focus_ring(pr, radius, false);
         }
@@ -1024,6 +1102,22 @@ mod tests {
         let (picked, _, sel) = after(&["Ctrl+9"], 5, 1);
         assert_eq!(picked, [Some(5)]);
         assert_eq!(sel, 5);
+    }
+
+    #[test]
+    fn click_look_pressed_plate_is_42_without_a_rim() {
+        let mut h = harness(3, 2);
+        h.screen_mut().strip.set_click_look(true);
+        h.render();
+        let b = node(&mut h, 1);
+        let p = PointP { x: (b.l + b.r) / 2, y: (b.t + b.b) / 2 };
+        h.input(crate::dispatch::Input::Move(p, crate::event::Mods::NONE));
+        h.input(crate::dispatch::Input::Down(p, MouseButton::Left, 1, crate::event::Mods::NONE));
+        let img = h.render();
+        let grey = |x: i32, y: i32| img.px[(y as u32 * img.w + x as u32) as usize] & 0xFF;
+        // The first tab was selected by the press; its plate is the pressed one: 42 and no rim.
+        assert_eq!(grey(b.l + 4, p.y), 42, "pressed plate");
+        assert_eq!(grey(b.l + 20, b.t), 42, "no rim while pressed");
     }
 
     #[test]

@@ -1,0 +1,81 @@
+TabList
+  Tab "made-up" [focusable, selected]
+    Button "Chiudi scheda"
+  Tab "Home" [focusable]
+    Button "Chiudi scheda"
+  Tab "projects" [focusable]
+    Button "Chiudi scheda"
+  Tab "Z:" [focusable]
+    Button "Chiudi scheda"
+  Tab "E:" [focusable]
+    Button "Chiudi scheda"
+  Tab "C:" [focusable]
+    Button "Chiudi scheda"
+  Tab "Downloads" [focusable]
+    Button "Chiudi scheda"
+  Button "Nuova scheda" [focusable]
+Button "Indietro · Alt+←" [disabled]
+Button "Avanti · Alt+→" [disabled]
+Button "Su a Users · Alt+↑" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] ""
+Toolbar "Percorso"
+  Link "C:" [focusable]
+  Button "Sottocartelle"
+  Link "Users" [focusable]
+  Button "Sottocartelle"
+  Link "made-up" [focusable]
+  Button "Sottocartelle"
+  Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [disabled]
+  Button "Copia" [disabled]
+  Button "Incolla" [disabled]
+  Button "Rinomina" [disabled]
+  Button "Elimina" [disabled]
+  Button "Ordina" [focusable, expandable]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
+Tree
+  TreeItem "Home" [focusable] level 1
+  Label "Accesso rapido"
+  TreeItem "Desktop" [focusable, expandable] level 1
+  TreeItem "Download" [focusable, expandable] level 1
+  TreeItem "Documenti" [focusable, expandable] level 1
+  TreeItem "Immagini" [focusable, expandable] level 1
+  TreeItem "Musica" [focusable, expandable] level 1
+  TreeItem "Video" [focusable, expandable] level 1
+  TreeItem "projects" [focusable, expandable] level 1
+    Button "Togli da Accesso rapido"
+  Label "Questo PC"
+  TreeItem "System (C:)" [focusable, expandable] level 1
+  TreeItem "Data (D:)" [focusable, expandable] level 1
+  TreeItem "USB (E:)" [focusable, expandable] level 1
+  Label "Rete"
+  TreeItem "Share (Z:)" [focusable, expandable] level 1
+Splitter "Ridimensiona i riquadri" [focusable] 26.04651%
+ColumnHeader "Nome" [focusable]
+ColumnHeader "Ultima modifica" [focusable]
+ColumnHeader "Tipo" [focusable]
+ColumnHeader "Dimensione" [focusable]
+Table "Nome" 1 of 17
+  Row "Desktop" [focusable] 1 of 17
+  Row "Documents" [focusable] 2 of 17
+  Row "Downloads" [focusable] 3 of 17
+  Row "Music" [focusable] 4 of 17
+  Row "Pictures" [focusable] 5 of 17
+  Row "projects" [focusable] 6 of 17
+  Row "Videos" [focusable] 7 of 17
+  Row "backup-2026.zip" [focusable] 8 of 17
+  Row "budget-2026.xlsx" [focusable] 9 of 17
+  Row "concert.mp3" [focusable] 10 of 17
+  Row "contract-draft.docx" [focusable] 11 of 17
+  Row "holiday.jpg" [focusable] 12 of 17
+  Row "invoice-114.pdf" [focusable] 13 of 17
+  Row "notes.txt" [focusable] 14 of 17
+  Row "pitch.pptx" [focusable] 15 of 17
+  Row "setup-tool-1.4.2.exe" [focusable] 16 of 17
+  Row "walkthrough.mp4" [focusable] 17 of 17
+Label "384 GB liberi di 1,81 TB"
+Label "System (C:)"
+Label "17 elementi"

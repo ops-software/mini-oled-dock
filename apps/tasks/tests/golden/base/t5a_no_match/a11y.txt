@@ -1,11 +1,26 @@
-Toolbar
-  Tab "Processes" [focusable, selected]
-  Button "More options (F10)" [focusable]
+Button "Collapse to icons  Ctrl+B" [focusable]
+Tree
+  TreeItem "Processes" [focusable, selected] level 1
+  TreeItem "Performance" [focusable] level 1
+  TreeItem "Details" [focusable] level 1
+  TreeItem "Settings" [focusable] level 1
 SearchInput "Search processes" [focusable] "zz"
   Button "Clear"
-ColumnHeader "Name, 23 processes" [focusable]
-ColumnHeader "CPU, total 18.0 %" [focusable]
-ColumnHeader "Memory, total 52 %" [focusable]
-ColumnHeader "I/O, total 1.13 MB/s" [focusable]
-Image "Order held while you aim"
+Button "View: Grouped" [focusable, expandable]
+Button "Run new task" [focusable]
+Label "Processes"
+Link "Show the row" [focusable]
+Button "CPU, 18 %" [focusable]
+Button "Memory, 52 %, 16.6 of 32.0 GB" [focusable]
+Button "Disk, —" [focusable]
+Button "Network, —" [focusable]
+Toolbar "Commands for the selection"
+ColumnHeader "Name" [focusable]
+ColumnHeader "Status" [focusable]
+ColumnHeader "CPU" [focusable]
+ColumnHeader "Memory" [focusable]
+ColumnHeader "I/O" [focusable]
 Table "Name" [focusable] 0 of 0
+Button "Clear search" [focusable]
+Button "Pause" [focusable]
+Status "22 processes · 253 threads · Refreshing every 1 s"

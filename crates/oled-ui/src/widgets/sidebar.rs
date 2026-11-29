@@ -1,13 +1,14 @@
 //! SidebarList (F-K1, P2-kit 2.6): the Settings nav's rows pixel for pixel (R1: settings_view.rs paint_nav_entry and
 //! Surface::plate), plus the tree, sections, trailing text and drop target the files app needs (SPEC-files 5.2.4).
 
-use super::paint::{fg_ink, lerp_ink};
+use super::paint::{fg_ink, lerp_ink, paint_plate, paint_select_bar, PlateState};
+use super::progress::{paint_capacity, CAPACITY_H};
 use crate::cx::{EventCx, LayoutCx, PaintCx};
 use crate::event::{A11yAction, Event, Key, MouseButton};
 use crate::geom::{PointP, RectP, SizeP};
 use crate::glyph::Glyph;
 use crate::model::{Align, FgRole};
-use crate::node::{Actions, Focusable, Node, NodeFlags, NodeId, NodeValue, Role, Text, WidgetId};
+use crate::node::{Actions, Cursor, Focusable, Node, NodeFlags, NodeId, NodeValue, Role, Text, WidgetId};
 use crate::screen::Widget;
 use crate::text::Trim;
 use crate::theme::{Ink, TypeRole};
@@ -38,6 +39,70 @@ pub struct SidebarStyle {
     pub inset: i32,
 }
 
+/// A sidebar entry's height, logical px (Folio's sidebar), and a section label's.
+pub const ENTRY_H: i32 = 32;
+pub const SECTION_H: i32 = 30;
+/// A drive entry's height: its name line and its capacity bar.
+pub const DRIVE_H: i32 = 46;
+/// A rail entry's height and the width of one in the collapsed rail.
+pub const RAIL_H: i32 = 36;
+pub const RAIL_COLLAPSED_W: i32 = 32;
+
+/// The style of a sidebar of entries (use with `NavLook::Entries`) and of a rail (with `NavLook::Rail`).
+pub const ENTRIES_STYLE: SidebarStyle = SidebarStyle { row_h: ENTRY_H, inset: 8 };
+pub const RAIL_STYLE: SidebarStyle = SidebarStyle { row_h: RAIL_H, inset: 8 };
+
+/// How a list draws its entries. The default keeps the old look and geometry; the others are opt-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum NavLook {
+    /// The rows of the Settings nav and the files tree, as before.
+    #[default]
+    Classic,
+    /// Sidebar entries: art or glyph 16, 32 high, sections 30 high, drive entries 46 high.
+    Entries,
+    /// A rail: 36 high entries 2 apart, the current glyph in the accent; collapsed, 32 wide entries with the glyph only.
+    Rail { collapsed: bool },
+}
+
+/// The action at the right end of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavAction {
+    /// A pin shown while the entry is under the pointer: its own hit target, with the entry's tooltip text for it.
+    Pin,
+    /// An arrow always shown: the entry hands off to another program (the entry itself is the target).
+    External,
+}
+
+/// The second line of a drive entry: its free space and how full it is.
+#[derive(Clone, Debug)]
+pub struct DriveLine {
+    pub free: Text,
+    /// 0.0 to 1.0; over 0.9 the bar and the free space take the attention colour.
+    pub used: f32,
+}
+
+/// What an entry has beyond a SidebarItem, keyed by the item's key (see `SidebarList::set_entry`).
+#[derive(Clone, Debug, Default)]
+pub struct NavEntry {
+    /// The entry's tooltip; a collapsed rail shows the label when there is none.
+    pub tip: Option<Text>,
+    /// The trailing action and, for a pin, its tooltip.
+    pub action: Option<(NavAction, Text)>,
+    /// Makes it a drive entry.
+    pub drive: Option<DriveLine>,
+    /// The drive is not ready: art at half opacity, the text off and this note at the right.
+    pub not_ready: Option<Text>,
+    /// Placed at the bottom of the list, in order (a rail's foot).
+    pub foot: bool,
+}
+
+/// What a list of entries tells its screen: what a plain list tells, or a click on an entry's pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavOut {
+    Entry(SidebarOut),
+    Action(u64),
+}
+
 /// What a sidebar tells its screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarOut {
@@ -56,6 +121,11 @@ const TRAIL_RIGHT: i32 = 12;
 /// One depth level's indent and the expander's box.
 const INDENT: i32 = 16;
 const EXPANDER: i32 = 12;
+/// The right padding of an entry, the top of a drive's capacity bar and the share of a drive that counts as full.
+const NAV_RIGHT: i32 = 10;
+const DRIVE_BAR_TOP: i32 = 33;
+const FULL: f32 = 0.9;
+const ELLIPSIS: &str = "\u{2026}"; // lint: not UI
 /// The nav bar's width and, off the 36 px rows, its height.
 const BAR_W: i32 = 3;
 const BAR_H: i32 = 16;
@@ -69,7 +139,13 @@ pub struct SidebarList {
     items: Vec<SidebarItem>,
     current: Option<u64>,
     drop_target: Option<u64>,
+    look: NavLook,
+    entries: Vec<(u64, NavEntry)>,
+    /// An entry drawn as if the pointer were over it (the gallery's still scenes).
+    shown_hot: Option<u64>,
     rect: RectP,
+    /// The scale of the last layout.
+    scale: crate::geom::Scale,
     /// The rows' plates (inset in the rect), set by layout.
     rows: Vec<RectP>,
     /// The type-ahead text and when its last character came.
@@ -84,7 +160,11 @@ impl SidebarList {
             items: Vec::new(),
             current: None,
             drop_target: None,
+            look: NavLook::Classic,
+            entries: Vec::new(),
+            shown_hot: None,
             rect: RectP::EMPTY,
+            scale: Default::default(),
             rows: Vec::new(),
             typeahead: (String::new(), 0),
         }
@@ -104,6 +184,66 @@ impl SidebarList {
     pub fn with_items(mut self, items: Vec<SidebarItem>) -> SidebarList {
         self.items = items;
         self
+    }
+
+    /// The look (default: Classic).
+    pub fn with_look(mut self, look: NavLook) -> SidebarList {
+        self.look = look;
+        self
+    }
+
+    pub fn set_look(&mut self, look: NavLook) {
+        self.look = look;
+    }
+
+    /// What the entry `key` has beyond its item (replaces an earlier one).
+    pub fn with_entry(mut self, key: u64, entry: NavEntry) -> SidebarList {
+        self.put_entry(key, entry);
+        self
+    }
+
+    pub fn set_entry(&mut self, key: u64, entry: NavEntry) {
+        self.put_entry(key, entry);
+    }
+
+    /// Draws the entry `key` as if the pointer were over it, its pin showing: for a still scene.
+    pub fn show_hot(&mut self, key: Option<u64>) {
+        self.shown_hot = key;
+    }
+
+    /// Forgets every entry's extras.
+    pub fn clear_entries(&mut self) {
+        self.entries.clear();
+    }
+
+    fn put_entry(&mut self, key: u64, entry: NavEntry) {
+        match self.entries.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = entry,
+            None => self.entries.push((key, entry)),
+        }
+    }
+
+    fn entry(&self, key: u64) -> Option<&NavEntry> {
+        self.entries.iter().find(|(k, _)| *k == key).map(|(_, e)| e)
+    }
+
+    /// An entry's plate as the last layout placed it (physical px).
+    pub fn entry_rect(&self, key: u64) -> Option<RectP> {
+        self.items.iter().position(|it| it.key == key).and_then(|i| self.rows.get(i).copied())
+    }
+
+    /// The hit target of an entry's pin (physical px), when it has one.
+    pub fn action_rect(&self, key: u64) -> Option<RectP> {
+        let i = self.items.iter().position(|it| it.key == key)?;
+        self.pin_rect(i, &|v| self.scale.px(v))
+    }
+
+    /// The tooltip an entry shows: its own text, or its label in a collapsed rail.
+    pub fn tooltip(&self, key: u64) -> Option<Text> {
+        let it = self.items.iter().find(|it| it.key == key)?;
+        self.entry(key)
+            .and_then(|e| e.tip.clone())
+            .or_else(|| matches!(self.look, NavLook::Rail { collapsed: true }).then(|| it.label.clone()))
     }
 
     pub fn set_current(&mut self, key: Option<u64>) {
@@ -158,6 +298,96 @@ impl SidebarList {
         }
     }
 
+    fn nav(&self) -> bool {
+        self.look != NavLook::Classic
+    }
+
+    fn collapsed(&self) -> bool {
+        self.look == NavLook::Rail { collapsed: true }
+    }
+
+    fn is_drive(&self, it: &SidebarItem) -> bool {
+        self.nav() && self.entry(it.key).is_some_and(|e| e.drive.is_some())
+    }
+
+    /// The pin's hit target of row `i`: 24 square at the right end of the first line.
+    fn pin_rect(&self, i: usize, px: &dyn Fn(i32) -> i32) -> Option<RectP> {
+        let it = self.items.get(i)?;
+        let on = !it.section
+            && !self.collapsed()
+            && matches!(self.entry(it.key)?.action, Some((NavAction::Pin, _)))
+            && self.nav();
+        let row = *self.rows.get(i)?;
+        on.then(|| {
+            let cy = self.line_centre(it, row, px);
+            let side = px(24);
+            RectP::wh(row.r - px(6) - side, cy - side / 2, side, side)
+        })
+    }
+
+    /// The vertical centre of an entry's first line.
+    fn line_centre(&self, it: &SidebarItem, row: RectP, px: &dyn Fn(i32) -> i32) -> i32 {
+        if self.is_drive(it) {
+            row.t + px(18)
+        } else {
+            (row.t + row.b) / 2
+        }
+    }
+
+    fn pin_node(&self, i: usize) -> NodeId {
+        NodeId::new(self.id, (self.items.len() + 1 + i) as u32)
+    }
+
+    fn action_index(&self, n: NodeId) -> Option<usize> {
+        let base = self.items.len() + 1;
+        (n.owner() == self.id && n.slot() as usize >= base)
+            .then(|| n.slot() as usize - base)
+            .filter(|i| *i < self.items.len())
+    }
+
+    /// Every row's plate and the bottom of the list, physical px. Classic: equal rows. Entries and rails: sections,
+    /// drives and entries of their own heights, the foot entries at the bottom.
+    fn plan(&self, rect: RectP, px: &dyn Fn(i32) -> i32) -> (Vec<RectP>, i32, i32) {
+        let (inset, rh) = (px(self.style.inset), px(self.style.row_h));
+        let (l, r) = (rect.l + inset, rect.r - inset);
+        if !self.nav() {
+            let rows = (0..self.items.len())
+                .map(|i| RectP { l, t: rect.t + rh * i as i32, r, b: rect.t + rh * (i as i32 + 1) })
+                .collect();
+            let used = rh * self.items.len() as i32;
+            return (rows, rect.t + used, used);
+        }
+        let gap = if matches!(self.look, NavLook::Rail { .. }) { px(2) } else { 0 };
+        let height = |it: &SidebarItem| {
+            if it.section {
+                px(SECTION_H)
+            } else if self.is_drive(it) {
+                px(DRIVE_H)
+            } else {
+                rh
+            }
+        };
+        let r = if self.collapsed() { (l + px(RAIL_COLLAPSED_W)).min(r.max(l)) } else { r };
+        let foot = |it: &SidebarItem| self.entry(it.key).is_some_and(|e| e.foot);
+        let mut rows = vec![RectP::EMPTY; self.items.len()];
+        let (mut y, mut used) = (rect.b, 0);
+        for (i, it) in self.items.iter().enumerate().rev().filter(|(_, it)| foot(it)) {
+            let h = height(it);
+            rows[i] = RectP { l, t: y - h, r, b: y };
+            y -= h + gap;
+            used += h + gap;
+        }
+        let mut top = rect.t;
+        for (i, it) in self.items.iter().enumerate().filter(|(_, it)| !foot(it)) {
+            let h = height(it);
+            rows[i] = RectP { l, t: top, r, b: top + h };
+            top += h + gap;
+            used += h + gap;
+        }
+        let bottom = if self.items.iter().any(foot) { rect.b } else { top };
+        (rows, bottom, (used - gap).max(0))
+    }
+
     /// The expander's box of a row, physical px.
     fn expander(&self, row: RectP, depth: u16, px: &dyn Fn(i32) -> i32) -> RectP {
         let side = px(EXPANDER);
@@ -191,19 +421,13 @@ impl Widget for SidebarList {
 
     fn layout(&mut self, cx: &mut LayoutCx, rect: RectP) {
         self.rect = rect;
-        let (rh, inset) = (cx.px(self.style.row_h), cx.px(self.style.inset));
-        let total = rh * self.items.len() as i32;
-        cx.push(Node::new(self.node_id(), Role::Tree, RectP { b: rect.t + total, ..rect }));
-        self.rows.clear();
+        self.scale = cx.scale();
+        let (rows, bottom, _) = self.plan(rect, &|v| cx.px(v));
+        self.rows = rows;
+        cx.push(Node::new(self.node_id(), Role::Tree, RectP { b: bottom, ..rect }));
         let stop = self.stop();
         for (i, it) in self.items.iter().enumerate() {
-            let row = RectP {
-                l: rect.l + inset,
-                t: rect.t + rh * i as i32,
-                r: rect.r - inset,
-                b: rect.t + rh * (i as i32 + 1),
-            };
-            self.rows.push(row);
+            let row = self.rows[i];
             if it.section {
                 let node = Node::new(self.row_node(i), Role::Label, row).parent(self.node_id()).label(it.label.clone());
                 cx.push(node);
@@ -236,18 +460,37 @@ impl Widget for SidebarList {
             if it.expandable {
                 actions = actions | if it.expanded { Actions::COLLAPSE } else { Actions::EXPAND };
             }
-            let node = Node::new(self.row_node(i), Role::TreeItem, row)
+            let mut node = Node::new(self.row_node(i), Role::TreeItem, row)
                 .parent(self.node_id())
                 .flags(flags)
                 .focus(focus)
                 .label(it.label.clone())
                 .value(NodeValue::Level(it.depth + 1))
                 .actions(actions);
+            if let Some(tip) = self.tooltip(it.key) {
+                node = node.description(tip);
+            }
             cx.push(node);
+            if let Some(pin) = self.pin_rect(i, &|v| cx.px(v)) {
+                let tip = self.entry(it.key).and_then(|e| e.action.as_ref()).map(|(_, t)| t.clone());
+                let mut n = Node::new(self.pin_node(i), Role::Button, pin)
+                    .parent(self.row_node(i))
+                    .flags(NodeFlags::HOVER_FADE)
+                    .actions(Actions::CLICK)
+                    .cursor(Cursor::Arrow);
+                if let Some(t) = tip {
+                    n = n.label(t.clone()).description(t);
+                }
+                cx.push(n);
+            }
         }
     }
 
     fn paint(&self, cx: &mut PaintCx) {
+        if self.nav() {
+            self.paint_nav(cx);
+            return;
+        }
         let c = cx.tokens().color.clone();
         let radius = cx.px(cx.tokens().radius.s);
         let icon = cx.px(ICON);
@@ -306,7 +549,8 @@ impl Widget for SidebarList {
             if let Some(g) = it.glyph {
                 cx.glyph(RectP::wh(gx, gy, icon, icon), g, ink);
             } else if let Some(bmp) = &it.icon {
-                cx.image(bmp, PointP { x: gx, y: gy }, icon, if live { ink.a } else { 90 });
+                // Colour art is data, never an ink: whole at rest and on hover, half alpha on a disabled entry.
+                cx.image(bmp, PointP { x: gx, y: gy }, icon, if live { 255 } else { 128 });
             }
             let lx = if has_icon { row.l + cx.px(LABEL_X) + indent } else { gx };
             let mut right = row.r - cx.px(RIGHT);
@@ -406,7 +650,181 @@ impl Widget for SidebarList {
     }
 
     fn preferred(&mut self, cx: &mut LayoutCx) -> SizeP {
-        SizeP { w: cx.px(cx.tokens().size.nav_w), h: cx.px(self.style.row_h) * self.items.len() as i32 }
+        let w = if self.collapsed() {
+            cx.px(RAIL_COLLAPSED_W + 2 * self.style.inset)
+        } else {
+            cx.px(cx.tokens().size.nav_w)
+        };
+        let (_, _, used) = self.plan(RectP::wh(0, 0, w, 0), &|v| cx.px(v));
+        SizeP { w, h: used }
+    }
+}
+
+impl SidebarList {
+    /// The event of a list of entries: a click on a pin is NavOut::Action, anything else is what a plain list tells.
+    pub fn event_nav(&mut self, cx: &mut EventCx, ev: &Event) -> Option<NavOut> {
+        if let Some(i) = cx.target().and_then(|n| self.action_index(n)) {
+            let key = self.items[i].key;
+            return match ev {
+                Event::Click { button: MouseButton::Left, .. } | Event::A11y(_, A11yAction::Click) => {
+                    Some(NavOut::Action(key))
+                }
+                _ => None,
+            };
+        }
+        self.event(cx, ev).map(NavOut::Entry)
+    }
+
+    /// Paints the entries, drives and rail entries (NavLook::Entries and Rail).
+    fn paint_nav(&self, cx: &mut PaintCx) {
+        let c = cx.tokens().color.clone();
+        let radius = cx.px(cx.tokens().radius.s);
+        let icon = cx.px(ICON);
+        let active = cx.window_active();
+        let high_contrast = cx.tokens().high_contrast;
+        let rail = matches!(self.look, NavLook::Rail { .. });
+        let collapsed = self.collapsed();
+        let scale = self.scale;
+        let px = |v: i32| scale.px(v);
+        for (i, (it, row)) in self.items.iter().zip(&self.rows).enumerate() {
+            if !cx.visible(*row) {
+                continue;
+            }
+            let (id, row) = (self.row_node(i), *row);
+            if it.section {
+                let room = RectP { l: row.l + px(12), r: row.r - px(12), t: row.b - px(6) - px(16), b: row.b - px(6) };
+                cx.text_in(&it.label, TypeRole::Section, room, Align::Start, Trim::End, c.fg_tertiary);
+                continue;
+            }
+            let entry = self.entry(it.key);
+            let (current, live) = (self.current == Some(it.key), !it.disabled);
+            let pin = self.pin_rect(i, &px);
+            let pin_hot = pin.map_or(0.0, |_| cx.hover_t(self.pin_node(i)));
+            let shown = if self.shown_hot == Some(it.key) { 1.0 } else { 0.0 };
+            let t = if live { cx.hover_t(id).max(pin_hot).max(shown) } else { 0.0 };
+            if live {
+                if cx.pressed(id) {
+                    paint_plate(cx, row, radius, PlateState::Pressed);
+                } else if current {
+                    let fill = if active { c.fill_nav_selected } else { c.fill_row_selected_inactive };
+                    cx.fill(row, radius, fill);
+                    if t > 0.0 {
+                        cx.stroke(row, radius, cx.px(1).max(1), c.rim_hover.faded(t));
+                    }
+                } else if t > 0.0 {
+                    paint_plate(cx, row, radius, PlateState::Hover(t));
+                }
+                if self.drop_target == Some(it.key) {
+                    cx.fill(row, radius, c.fill_hover);
+                    cx.stroke(row, radius, (cx.px(DROP_RIM_X2) + 1) / 2, c.rim_focus);
+                }
+                if current {
+                    paint_select_bar(cx, row, active);
+                }
+            }
+            let not_ready = entry.is_some_and(|e| e.not_ready.is_some());
+            // Under high contrast a current, hovered or pressed entry sits on a Highlight plate: its inks are HighlightText.
+            let on_plate = high_contrast && live && (current || t > 0.0);
+            let top = if high_contrast { c.fg_hot } else { c.fg_primary };
+            let tertiary = if on_plate { c.fg_hot } else { c.fg_tertiary };
+            let ink = if !live || not_ready {
+                c.fg_disabled
+            } else if current {
+                top
+            } else {
+                lerp_ink(c.fg_secondary, top, t)
+            };
+            let glyph_ink = if rail && current && live && !high_contrast { c.accent_ui } else { ink };
+            let cy = self.line_centre(it, row, &px);
+            let indent = px(INDENT) * i32::from(it.depth);
+            if it.expandable && (t > 0.0 || it.expanded) && live {
+                let g = if it.expanded { Glyph::ChevronDown } else { Glyph::ChevronRight };
+                cx.glyph(self.expander(row, it.depth, &px), g, tertiary);
+            }
+            let has_icon = it.glyph.is_some() || it.icon.is_some();
+            let gx = if collapsed { row.l + (row.w() - icon) / 2 } else { row.l + px(GLYPH_X) + indent };
+            let gy = cy - icon / 2;
+            if let Some(g) = it.glyph {
+                cx.glyph(RectP::wh(gx, gy, icon, icon), g, glyph_ink);
+            } else if let Some(bmp) = &it.icon {
+                cx.image(bmp, PointP { x: gx, y: gy }, icon, if !live || not_ready { 128 } else { 255 });
+            }
+            if collapsed {
+                if cx.focused(id) {
+                    cx.focus_ring(row, radius, false);
+                }
+                continue;
+            }
+            let lx = if has_icon { row.l + px(LABEL_X) + indent } else { gx };
+            let edge = row.r - px(NAV_RIGHT);
+            let line = RectP { t: cy - px(12), b: cy + px(12), ..row };
+            let mut right = edge;
+            if let Some(action) = entry.and_then(|e| e.action.as_ref()).map(|(a, _)| *a) {
+                let g = if action == NavAction::Pin { Glyph::LinePin } else { Glyph::LineExternal };
+                let shown = action == NavAction::External || t > 0.0 || cx.focused(id);
+                if shown {
+                    let on = if pin.is_some() && pin_hot > 0.0 { top } else { tertiary };
+                    let at = RectP::wh(edge - icon, cy - icon / 2, icon, icon);
+                    cx.glyph(at, g, if live { on } else { c.fg_disabled });
+                }
+                right = edge - icon - px(8);
+            }
+            let note = entry.and_then(|e| e.not_ready.as_ref());
+            let drive = entry.and_then(|e| e.drive.as_ref());
+            if let Some(note) = note {
+                let w = cx.text_in(
+                    note,
+                    TypeRole::Caption,
+                    RectP { l: lx, r: edge, ..line },
+                    Align::End,
+                    Trim::End,
+                    tertiary,
+                );
+                right = right.min(edge - w - px(8));
+            } else if let Some(d) = drive {
+                let free = if d.used > FULL && !on_plate { c.accent_attention } else { tertiary };
+                let w = cx.text_in(
+                    &d.free,
+                    TypeRole::Caption,
+                    RectP { l: lx, r: edge, ..line },
+                    Align::End,
+                    Trim::End,
+                    free,
+                );
+                right = right.min(edge - w - px(8));
+            } else if let Some((text, role)) = &it.trailing {
+                let tink = if !live {
+                    c.fg_disabled
+                } else if on_plate {
+                    c.fg_hot
+                } else {
+                    fg_ink(*role, cx.tokens())
+                };
+                let w =
+                    cx.text_in(text, TypeRole::Caption, RectP { l: lx, r: edge, ..line }, Align::End, Trim::End, tink);
+                right = right.min(edge - w - px(8));
+            } else if it.busy {
+                let w = cx.text_in(
+                    ELLIPSIS,
+                    TypeRole::Caption,
+                    RectP { l: lx, r: edge, ..line },
+                    Align::End,
+                    Trim::End,
+                    tertiary,
+                );
+                right = right.min(edge - w - px(8));
+            }
+            let role = if current { TypeRole::BodyStrong } else { TypeRole::Body };
+            cx.text_in(&it.label, role, RectP { l: lx, r: right, ..line }, Align::Start, Trim::End, ink);
+            if let Some(d) = drive.filter(|_| note.is_none()) {
+                let bar = RectP::wh(lx, row.t + px(DRIVE_BAR_TOP), (edge - lx).max(0), px(CAPACITY_H));
+                let fill = if d.used > FULL { c.accent_attention } else { c.res_disk };
+                paint_capacity(cx, bar, d.used, fill);
+            }
+            if cx.focused(id) {
+                cx.focus_ring(row, radius, false);
+            }
+        }
     }
 }
 
@@ -474,8 +892,8 @@ mod tests {
                 let is_cur = i == current;
                 let is_hot = hot == Some(i);
                 if is_cur || is_hot {
-                    cv.fill_rr(rc, p(7), (255, 255, 255), 20);
-                    cv.stroke_rr(rc, p(7), p(1).max(1), 18 * 20 / 20);
+                    cv.fill_rr(rc, p(7), (255, 255, 255), 26);
+                    cv.stroke_rr(rc, p(7), p(1).max(1), 46);
                 }
                 if is_cur {
                     cv.fill_rr(

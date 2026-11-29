@@ -15,9 +15,11 @@ use tasks::app::launch::RecordingLauncher;
 use tasks::app::options::Density;
 use tasks::model::view::{ColumnId, Section, ViewMode};
 use tasks::ui::chrome::SEARCH;
+use tasks::ui::rail::RAIL;
 use tasks::ui::rows::{RowEntry, RowKind};
 use tasks::ui::scene::{self, Scene};
-use tasks::ui::screen::{TasksScreen, CHROME, HEADER, TABLE};
+use tasks::ui::screen::{TasksScreen, TABLE};
+use tasks::ui::strip::LINK;
 
 const SCENES: [&str; 4] = ["t5b_keyboard", "t5b_compact", "t5b_multi", "t5b_keysheet"];
 
@@ -124,14 +126,24 @@ fn golden_every_scene_matches() {
 // ---- the key table, row by row
 
 #[test]
-fn page_chords_keep_the_one_page() {
+fn page_chords_move_between_the_pages_and_back() {
     let mut h = open("t5b_keyboard");
+    let fresh = open("t5b_keyboard");
+    let before: Vec<_> = rows(&fresh).iter().map(|r| r.key).collect();
     click_row(&mut h, 1);
-    let at = h.focused();
-    let before: Vec<_> = rows(&h).iter().map(|r| r.key).collect();
-    h.key("Ctrl+1").key("Ctrl+Tab").key("Ctrl+Shift+Tab");
-    assert_eq!(h.focused(), at, "no control took the chord");
-    assert_eq!(rows(&h).iter().map(|r| r.key).collect::<Vec<_>>(), before);
+    h.key("Ctrl+1").key("Ctrl+Tab");
+    assert_eq!(h.screen().chrome().page(), tasks::model::view::Page::Performance);
+    h.key("Ctrl+Tab");
+    assert_eq!(h.screen().chrome().page(), tasks::model::view::Page::Details);
+    assert_eq!(h.screen().view().mode(), tasks::model::view::ViewMode::List, "Details is one flat list");
+    h.key("Ctrl+Shift+Tab").key("Ctrl+Shift+Tab");
+    assert_eq!(h.screen().chrome().page(), tasks::model::view::Page::Processes);
+    let mut after: Vec<_> = rows(&h).iter().map(|r| r.key).collect();
+    let mut before = before;
+    after.sort();
+    before.sort();
+    assert_eq!(after, before, "the same rows come back");
+    assert_eq!(h.screen().view().sort().column, fresh.screen().view().sort().column, "in the sort they had");
     assert!(!closes(&h));
 }
 
@@ -140,10 +152,12 @@ fn tab_and_shift_tab_move_between_controls() {
     let mut h = open("t5b_keyboard");
     click_row(&mut h, 1);
     assert_eq!(owner(&h), Some(TABLE));
+    let row = h.focused();
+    // Shift+Tab goes back to the column header (the table's own, a stop before the rows), Tab to the row again.
     h.key("Shift+Tab");
-    assert_ne!(owner(&h), Some(TABLE), "Shift+Tab left the list");
+    assert_ne!(h.focused(), row, "Shift+Tab left the row");
     h.key("Tab");
-    assert_eq!(owner(&h), Some(TABLE), "Tab came back to it");
+    assert_eq!(h.focused(), row, "Tab came back to it");
 }
 
 #[test]
@@ -151,13 +165,18 @@ fn f6_cycles_the_regions() {
     let mut h = open("t5b_keyboard");
     click_row(&mut h, 1);
     let mut seen = vec![owner(&h)];
-    for _ in 0..3 {
+    for _ in 0..5 {
         h.key("F6");
         seen.push(owner(&h));
     }
-    assert!(seen.contains(&Some(CHROME)) || seen.contains(&Some(SEARCH)), "the toolbar is a region: {seen:?}");
-    assert!(seen.contains(&Some(HEADER)), "the header is a region: {seen:?}");
-    assert_eq!(seen[0], seen[3], "three regions, one turn: {seen:?}");
+    assert!(seen.contains(&Some(RAIL)), "the left bar is a region: {seen:?}");
+    assert!(seen.contains(&Some(SEARCH)), "the page head is a region: {seen:?}");
+    assert!(seen.contains(&Some(tasks::ui::band::BAND)), "the command band is a region: {seen:?}");
+    assert!(seen.contains(&Some(LINK)), "the strip is a region: {seen:?}");
+    assert_eq!(seen[0], seen[5], "five regions, one turn: {seen:?}");
+    let strip_at = seen.iter().position(|o| *o == Some(LINK)).expect("the strip");
+    assert_eq!(seen[strip_at - 1], Some(SEARCH), "the strip comes right after the page head: {seen:?}");
+    assert_eq!(seen[strip_at + 1], Some(tasks::ui::band::BAND), "and right before the band: {seen:?}");
     h.key("Shift+F6");
     assert_ne!(owner(&h), seen[0], "Shift+F6 goes back");
 }
@@ -229,30 +248,32 @@ fn f1_opens_the_sheet_and_esc_closes_it() {
 fn list_keys_move_and_hold_the_order() {
     let mut h = open("t5b_keyboard");
     // The list gets the focus by keyboard, so no pointer hold is in play.
-    for _ in 0..3 {
+    for _ in 0..5 {
         if owner(&h) == Some(TABLE) {
             break;
         }
         h.key("F6");
     }
     assert_eq!(owner(&h), Some(TABLE));
-    assert!(!h.screen().header().held(), "nothing holds the order yet");
+    assert!(!h.screen().chrome().held(), "nothing holds the order yet");
     let before = h.screen().table().focused();
     h.key("Down");
     assert_ne!(h.screen().table().focused(), before, "Down moved the focus");
-    assert!(h.screen().header().held(), "a list key holds the order");
+    assert!(h.screen().chrome().held(), "a list key holds the order");
 }
 
 #[test]
 fn space_expands_and_collapses() {
     let mut h = open("t5b_keyboard");
     let w = section_row(&h, Section::Background);
-    click_row(&mut h, w);
     let n = rows(&h).len();
+    click_row(&mut h, w);
+    let closed = rows(&h).len();
+    assert!(closed < n, "the click closed the open section");
     h.key("Space");
-    assert!(rows(&h).len() < n, "Space closed the open section");
+    assert_eq!(rows(&h).len(), n, "Space opened it");
     h.key("Space");
-    assert_eq!(rows(&h).len(), n, "and opened it");
+    assert_eq!(rows(&h).len(), closed, "and closed it");
 }
 
 #[test]
@@ -260,9 +281,9 @@ fn f5_lets_go_of_the_held_order() {
     let mut h = open("t5b_keyboard");
     let r = h.screen().table().row_rect(2).expect("a row");
     h.hover(center(r));
-    assert!(h.screen().header().held(), "the pointer over the list holds the order");
+    assert!(h.screen().chrome().held(), "the pointer over the list holds the order");
     h.key("F5");
-    assert!(!h.screen().header().held(), "F5 released it");
+    assert!(!h.screen().chrome().held(), "F5 released it");
     assert!(!tasks::ui::order::is_held(&h.screen().parts().order, 0));
 }
 
@@ -283,16 +304,19 @@ fn esc_moves_the_anchor_too() {
 fn right_left_enter_expand_and_collapse() {
     let mut h = open("t5b_keyboard");
     let w = section_row(&h, Section::Background);
-    click_row(&mut h, w);
     let n = rows(&h).len();
-    h.key("Left");
-    assert!(rows(&h).len() < n, "Left closed the open section");
+    // A click on a section row opens or closes it, and the keyboard has the row.
+    click_row(&mut h, w);
+    let closed = rows(&h).len();
+    assert!(closed < n, "the click closed the open section");
     h.key("Right");
     assert_eq!(rows(&h).len(), n, "Right opened it");
+    h.key("Left");
+    assert_eq!(rows(&h).len(), closed, "Left closed the open section");
     h.key("Enter");
-    assert!(rows(&h).len() < n, "Enter closed it");
+    assert_eq!(rows(&h).len(), n, "Enter opened it");
     h.key("Enter");
-    assert_eq!(rows(&h).len(), n, "and opened it");
+    assert_eq!(rows(&h).len(), closed, "and closed it");
 }
 
 #[test]
@@ -368,26 +392,27 @@ fn sort_chords_pick_the_nth_visible_column() {
 fn header_cells_are_one_roving_stop() {
     let mut h = open("t5b_keyboard");
     click_row(&mut h, 1);
-    h.key("F6");
-    h.key("F6");
+    // The table's own column header is the stop before the rows.
+    h.key("Shift+Tab");
     let at = h.focused().expect("a focus");
-    assert_eq!(at.owner(), HEADER, "two regions on: the header");
+    assert_eq!(at.owner(), TABLE, "the column header of the table");
+    // Name, Status (no sort of its own), CPU, Memory.
     h.key("Right");
     let next = h.focused().expect("a focus");
-    assert_eq!(next.owner(), HEADER);
+    assert_eq!(next.owner(), TABLE);
     assert_ne!(next, at, "Right moved to the next column");
-    let before = h.screen().view().sort();
+    h.key("Right").key("Right");
     h.key("Enter");
-    assert_ne!(h.screen().view().sort(), before, "Enter sorts by it");
+    let sort = h.screen().view().sort();
+    assert_eq!((sort.column, sort.descending), (ColumnId::Memory, true), "Enter sorts by the column in focus");
 }
 
 #[test]
 fn header_menu_key_opens_the_view_menu() {
     let mut h = open("t5b_keyboard");
     click_row(&mut h, 1);
-    h.key("F6");
-    h.key("F6");
-    assert_eq!(owner(&h), Some(HEADER));
+    h.key("Shift+Tab");
+    assert_eq!(owner(&h), Some(TABLE));
     h.key("Shift+F10");
     assert_eq!(h.menus().len(), 1, "the view-mode menu");
 }
@@ -408,7 +433,7 @@ fn unbound_chords_do_nothing() {
     let keys: Vec<_> = rows(&h).iter().map(|r| r.key).collect();
     let (mode, sort, opts, focus) =
         (h.screen().view().mode(), h.screen().view().sort(), (*h.screen().deps().options.get()).clone(), h.focused());
-    for chord in ["Ctrl+N", "Ctrl+E", "Ctrl+O", "Ctrl+C", "Alt+1"] {
+    for chord in ["Ctrl+E", "Ctrl+O", "Ctrl+C", "Alt+1"] {
         h.key(chord);
         assert!(h.menus().is_empty() && !closes(&h) && !h.screen().notices_shown(), "{chord}");
     }
@@ -562,7 +587,7 @@ fn density_is_saved_and_the_menu_checks_it() {
     assert_eq!(h.menus().len(), 1);
     let o = h.screen().deps().options.get();
     assert_eq!(o.density, Density::Compact, "the option the file would keep");
-    let items = tasks::ui::more_menu::items(oled_ui::UiLang::EN, &o, h.screen().commands(), String::new());
+    let items = tasks::ui::more_menu::items(oled_ui::UiLang::EN, &o, h.screen().commands(), String::new(), true);
     let density = items
         .iter()
         .find_map(|i| match i {
@@ -609,8 +634,10 @@ fn a11y_dump_names_every_node() {
     assert!(dump.contains("Row \"Apps, 4 items, expanded\""), "{dump}");
     assert!(dump.contains("Row \"Calculator, CPU "), "a row says its figures: {dump}");
     assert!(dump.contains(", memory ") && dump.contains(", I/O "), "{dump}");
-    assert!(dump.contains("ColumnHeader \"CPU, total "), "{dump}");
-    assert!(dump.contains("\"More options (F10)\""), "the More button is named as the plan says: {dump}");
+    assert!(dump.contains("Button \"CPU, "), "the strip says the processor's share: {dump}");
+    assert!(dump.contains("Link \"Show the row\""), "and the verdict's link: {dump}");
+    assert!(dump.contains("TreeItem \"Settings\""), "the left bar names its foot entry: {dump}");
+    assert!(dump.contains("Button \"Collapse to icons  Ctrl+B\""), "and its button, with the chord: {dump}");
 }
 
 #[test]
@@ -621,8 +648,10 @@ fn the_italian_row_says_memoria() {
     let dump = h.a11y_dump();
     assert!(dump.contains(", memoria "), "{dump}");
     assert!(dump.contains("4 elementi, espansa"), "{dump}");
-    assert!(dump.contains("ColumnHeader \"CPU, totale "), "{dump}");
-    assert!(dump.contains("\"Altre opzioni (F10)\""), "{dump}");
+    assert!(dump.contains("Button \"Memoria, "), "{dump}");
+    assert!(dump.contains("Link \"Mostra la riga\""), "{dump}");
+    assert!(dump.contains("TreeItem \"Impostazioni\""), "{dump}");
+    assert!(dump.contains("Button \"Riduci a icone  Ctrl+B\""), "{dump}");
 }
 
 #[test]

@@ -18,7 +18,7 @@ pub mod types;
 pub use collate::{Collator, LogicalCollator, SortKeyCollator};
 pub use diff::Diff;
 pub use enum_worker::{stat_one, Enumerator, FindEnumerator, OwnedEntry};
-pub use filter::FilterQuery;
+pub use filter::{family_of, FamilySet, FilterQuery, NameFamily, ViewFilter};
 pub use natural::{name_key, natural_cmp, natural_cmp_keyed, self_check, NameKey};
 pub use pool::{is_network, BatchSink, EnumJob, EnumPool, MakeEnumerator, PoolStats};
 pub use sort::{GroupBy, SortDir, SortDone, SortJob, SortKey};

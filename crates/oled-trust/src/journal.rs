@@ -306,6 +306,15 @@ pub fn record(
 pub fn commit(j: &mut Journal, sink: &mut dyn Sink, run: RunId) -> Result<(), OsErr> {
     append(j, sink, Record::Committed { run }).map_err(RecErr::into_os)
 } // appends Committed{run}
+/// Closes open entry `seq` with Undone{seq} and changes nothing: for a change its maker took back itself (a file it
+/// created and has removed), which an undo would find already in its before state. A seq that is not an open entry
+/// (unknown, undone, of a committed or failed run) is refused before the sink is called.
+pub fn close(j: &mut Journal, sink: &mut dyn Sink, seq: u64) -> Result<(), OsErr> {
+    if !j.open_entries().iter().any(|e| e.seq == seq) {
+        return Err(os_err(ERROR_INVALID_PARAMETER, "journal: no open entry with that seq"));
+    }
+    append(j, sink, Record::Undone { seq }).map_err(RecErr::into_os)
+} // appends Undone{seq} for an open entry
 /// A list of changes to make as one run. `apply` makes RegValue, RegKeyCreated, RegTree and Task changes; it fills every
 /// "before" from the OS, so the before slot of a planned RegTree carries the tree to write (in canonical order: values
 /// None first then by name, subkeys by name, no two names equal ignoring case) and the before_xml slot of a planned
@@ -2609,6 +2618,37 @@ mod tests {
         assert!(append(&mut j, &mut sink, Record::RunFailed { run: run2 }).is_ok());
         assert!(j.is_settled(), "a failed run is not open");
         assert_eq!(j.begin_run(), RunId(3));
+    }
+
+    /// A close appends Undone for an open entry only: the entry leaves the open set, the line parses back, and an undo
+    /// no longer selects it; any other seq is refused with nothing written.
+    #[test]
+    fn close_ends_an_open_entry_and_nothing_else() {
+        let crash = Crash::new(None);
+        let (disk, mut sink) = new_disk(&crash);
+        let mut j = Journal::empty(Scope::Machine);
+        let made = |n: &str| Change::FileCreated { path: format!("C:\\Start\\{n}.lnk"), after: [3; 32] };
+        let run = j.begin_run();
+        assert_eq!(record(&mut j, &mut sink, run, Kind::Install, made("a"), 1), Ok(1));
+        assert_eq!(record(&mut j, &mut sink, run, Kind::Install, made("b"), 1), Ok(2));
+        let done = j.begin_run();
+        assert_eq!(record(&mut j, &mut sink, done, Kind::Install, made("c"), 1), Ok(3));
+        assert!(commit(&mut j, &mut sink, done).is_ok());
+        assert!(close(&mut j, &mut sink, 1).is_ok());
+        assert_eq!(j.open_entries().iter().map(|e| e.seq).collect::<Vec<_>>(), [2]);
+        assert_eq!(j.records().last(), Some(&Record::Undone { seq: 1 }));
+        let written = disk.borrow().len();
+        for refused in [1, 3, 4, 0] {
+            assert_eq!(close(&mut j, &mut sink, refused).map_err(|e| e.code), Err(87), "seq {refused}");
+        }
+        assert_eq!(disk.borrow().len(), written, "a refused close writes nothing");
+        let back = Journal::parse(Scope::Machine, &disk.borrow()).expect("parses");
+        assert_eq!(back.open_entries().iter().map(|e| e.seq).collect::<Vec<_>>(), [2]);
+        // An undo of the class no longer reaches the closed entry's file.
+        let mut os = FakeOs::new(World::default());
+        let r = undo(&mut j, &mut sink, &mut os, &UndoSet::Classes(vec![KindClass::Install]));
+        assert_eq!((r.restored, r.already), (0, 1), "{r:?}");
+        assert!(j.is_settled());
     }
 
     #[test]

@@ -255,9 +255,9 @@ mod tests {
         h.hover(PointL { x: max_x, y: 20 });
         h.advance(300);
         let img = h.render();
-        assert_eq!(rgb(&img, max_x - 15, 4), (20, 20, 20), "FILL_HOVER");
+        assert_eq!(rgb(&img, max_x - 15, 4), (26, 26, 26), "FILL_HOVER");
         h.input(Input::Down(PointP { x: max_x, y: 20 }, MouseButton::Left, 1, Mods::NONE));
-        assert_eq!(rgb(&h.render(), max_x - 15, 4), (36, 36, 36), "FILL_PRESS");
+        assert_eq!(rgb(&h.render(), max_x - 15, 4), (42, 42, 42), "FILL_PRESS");
         h.input(Input::Up(PointP { x: max_x, y: 20 }, MouseButton::Left, Mods::NONE));
         h.hover(PointL { x: close_x, y: 20 });
         h.advance(300);

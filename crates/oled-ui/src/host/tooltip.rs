@@ -39,7 +39,7 @@ use crate::widgets::tooltip::{self as tips, chip_size, paint_chip, TipInput};
 pub(crate) const CLASS: &str = "MiniOledTip";
 
 /// The chip's distance below (or above) the node, logical px.
-pub(crate) const GAP: i32 = 8;
+pub(crate) const GAP: i32 = 6;
 
 /// The tip window's extended styles: layered, click-through, never activated, no taskbar button.
 pub(crate) const EX_STYLE: WINDOW_EX_STYLE =
@@ -74,13 +74,25 @@ pub(crate) fn owner_message_hides_chip(msg: u32, wp: usize) -> bool {
     }
 }
 
-/// The chip's top-left for a node: GAP below its rect and centred on it; flipped above when it would leave the work area at
-/// the bottom, and clamped inside the work area horizontally (and at the top when neither side has room).
+/// The chip's top-left for a node: `gap` below its rect and left-aligned with it; flipped above when it would leave the
+/// work area at the bottom, and clamped inside the work area horizontally. When neither side has room it goes beside the
+/// node (right, else left): it never covers the node it names.
 pub(crate) fn place(node: RectP, chip: SizeP, work: RectP, gap: i32) -> PointP {
-    let x = ((node.l + node.r) / 2 - chip.w / 2).min(work.r - chip.w).max(work.l);
+    let x = node.l.min(work.r - chip.w).max(work.l);
     let below = node.b + gap;
-    let y = if below + chip.h <= work.b { below } else { node.t - gap - chip.h };
-    PointP { x, y: y.max(work.t) }
+    if below + chip.h <= work.b {
+        return PointP { x, y: below };
+    }
+    let above = node.t - gap - chip.h;
+    if above >= work.t {
+        return PointP { x, y: above };
+    }
+    let y = node.t.min(work.b - chip.h).max(work.t);
+    let right = node.r + gap;
+    if right + chip.w <= work.r {
+        return PointP { x: right, y };
+    }
+    PointP { x: (node.l - gap - chip.w).max(work.l), y }
 }
 
 /// Where the owner's client is on the screen and the work area of the monitor a screen rect is on.
@@ -490,29 +502,33 @@ mod tests {
     const CHIP: SizeP = SizeP { w: 100, h: 24 };
 
     #[test]
-    fn tip_goes_8_below_and_centred() {
-        let p = place(RectP::wh(100, 100, 28, 28), CHIP, WORK, 8);
-        assert_eq!(p, PointP { x: 114 - 50, y: 136 });
+    fn tip_goes_6_below_and_left_aligned() {
+        let p = place(RectP::wh(100, 100, 28, 28), CHIP, WORK, 6);
+        assert_eq!(p, PointP { x: 100, y: 134 });
     }
 
     #[test]
     fn tip_flips_above_at_the_bottom() {
         // The node ends at 690: 698 + 24 would leave the work area (700), so the chip goes above it.
-        let p = place(RectP::wh(100, 662, 28, 28), CHIP, WORK, 8);
-        assert_eq!(p.y, 662 - 8 - 24);
+        let p = place(RectP::wh(100, 662, 28, 28), CHIP, WORK, 6);
+        assert_eq!(p.y, 662 - 6 - 24);
         // Just fits below: it stays below.
-        let p = place(RectP::wh(100, 640, 28, 28), CHIP, WORK, 8);
-        assert_eq!(p.y, 676);
-        // No room on either side: kept inside at the top.
+        let p = place(RectP::wh(100, 640, 28, 28), CHIP, WORK, 6);
+        assert_eq!(p.y, 674);
+        // No room above or below: it goes beside the node, never over it.
         let tall = RectP { l: 0, t: 0, r: 1000, b: 30 };
-        let p = place(RectP::wh(10, 2, 20, 20), CHIP, tall, 8);
-        assert_eq!(p.y, 0);
+        let node = RectP::wh(10, 2, 20, 20);
+        let p = place(node, CHIP, tall, 6);
+        assert_eq!(p, PointP { x: 36, y: 2 });
+        let at_right = RectP::wh(980, 2, 20, 20);
+        let p = place(at_right, CHIP, tall, 6);
+        assert_eq!(p.x, 980 - 6 - 100, "no room at the right: at the left");
     }
 
     #[test]
     fn tip_is_clamped_horizontally() {
-        assert_eq!(place(RectP::wh(0, 100, 20, 28), CHIP, WORK, 8).x, 0, "left edge");
-        assert_eq!(place(RectP::wh(985, 100, 15, 28), CHIP, WORK, 8).x, 900, "right edge");
+        assert_eq!(place(RectP::wh(0, 100, 20, 28), CHIP, WORK, 6).x, 0, "left edge");
+        assert_eq!(place(RectP::wh(985, 100, 15, 28), CHIP, WORK, 6).x, 900, "right edge");
     }
 
     /// Two monitors: the primary one and one at its left with a taller taskbar.
@@ -625,7 +641,7 @@ mod tests {
 
     /// One input through the dispatcher; its tip effects applied to `tip` as the host does.
     fn input(p: &mut Parts, screen: &mut Buttons, tip: &mut Tip, w: HWND, desk: &FakeDesk, inp: Input) {
-        let mut clip = FakeClipboard { text: None, files: false };
+        let mut clip = FakeClipboard::default();
         p.disp.input(screen, inp, env_of(p.dpi, p.now, &p.tokens), &mut p.res, &mut clip);
         due(p, tip, w, desk);
     }
@@ -661,7 +677,7 @@ mod tests {
         fire(&mut p, &mut tip, w, &desk, 500);
         let s = tip.shown.clone().expect("the chip after 500 ms");
         assert_eq!((s.owner, s.node, &*s.text), (w, NodeId::new(WidgetId(7), 0), "Search"));
-        assert_eq!(s.rect.t, 200 + 48 + 8, "8 px below the button, in screen coordinates");
+        assert_eq!(s.rect.t, 200 + 48 + 6, "6 px below the button, in screen coordinates");
         assert_eq!(tip.plan(), Plan::Present { owner: w, window: None, stale: None }, "the window is made at once");
         assert_eq!(p.disp.next_due(), None, "no timer while the tip is up");
         input(&mut p, &mut screen, &mut tip, w, &desk, Input::Leave);
@@ -704,8 +720,8 @@ mod tests {
         assert_eq!(painted.pos, Some(PointP { x: s.rect.l, y: s.rect.t }), "presented where it was placed");
         assert_eq!((painted.size.w, painted.size.h), (s.rect.w(), s.rect.h()));
         assert_eq!(painted.dirty, RectP::wh(0, 0, s.rect.w(), s.rect.h()), "every pixel of the chip");
-        assert_eq!(s.rect.h(), 24, "CHIP_H at 96 dpi");
-        assert_eq!(s.rect.l, 300 + 114 - s.rect.w() / 2, "centred on the button");
+        assert!(s.rect.h() > 20 && s.rect.h() < 34, "a line of Caption text and 5 px above and below: {}", s.rect.h());
+        assert_eq!(s.rect.l, 300 + 100, "left-aligned with the button");
         // The pixels: paint_chip's, drawn the same way into a plain buffer.
         let (cw, ch, got) = tip.pixels();
         let mut want = vec![0u32; (cw * ch) as usize];
@@ -724,18 +740,18 @@ mod tests {
     #[test]
     fn the_chip_flips_above_on_the_nodes_monitor_and_stays_inside_it() {
         // The owner's client on the left monitor, a button near its bottom and its left edge.
-        let (w, desk) = (hwnd(1), FakeDesk { origin: PointP { x: -1270, y: 900 } });
+        let (w, desk) = (hwnd(1), FakeDesk { origin: PointP { x: -1290, y: 900 } });
         let mut p = Parts::new(96);
         let mut tip = Tip::new();
         let rect = RectP::wh(0, 30, 28, 28);
         tip.show(&mut p.owner(w), &desk, NodeId::new(WidgetId(7), 0), rect, Text::from("Search"), None);
         let s = tip.shown.clone().unwrap();
-        assert_eq!(s.rect.t, 930 - 8 - 24, "958 + 8 + 24 would leave the left monitor's work area (970): above");
+        assert_eq!(s.rect.t, 930 - 6 - s.rect.h(), "958 + 6 + h would leave the left monitor's work area (970): above");
         assert_eq!(s.rect.l, LEFT.l, "clamped to the left monitor, not the primary one");
         // The same node on the primary monitor, whose work area is taller: below.
         let desk = FakeDesk { origin: PointP { x: 30, y: 900 } };
         tip.show(&mut p.owner(w), &desk, NodeId::new(WidgetId(7), 0), rect, Text::from("Search"), None);
-        assert_eq!(tip.shown.unwrap().rect.t, 958 + 8);
+        assert_eq!(tip.shown.unwrap().rect.t, 958 + 6);
     }
 
     #[test]
@@ -749,8 +765,8 @@ mod tests {
         let at96 = tip.shown.clone().unwrap().rect;
         tip.show(&mut big.owner(w), &desk, node, RectP::wh(150, 75, 42, 42), Text::from("Search"), None);
         let at144 = tip.shown.clone().unwrap().rect;
-        assert_eq!((at96.h(), at144.h()), (24, 36), "CHIP_H at the owner's scale");
-        assert_eq!((at96.t, at144.t), (78 + 8, 117 + 12), "the gap too");
+        assert_eq!((at96.h(), at144.h()), (26, 40), "a Caption line and 5 px each side at the owner's scale");
+        assert_eq!((at96.t, at144.t), (78 + 6, 117 + 9), "the gap too");
         assert_eq!(at144.w(), big.chip_size("Search").w);
         assert!(at144.w() > at96.w(), "the text at the owner's DPI");
         assert_eq!(tip.shown.unwrap().dpi, 144);
@@ -806,7 +822,7 @@ mod tests {
         layout(&mut p, &mut screen);
         assert!(!tip.after_layout(&mut p.owner(w), &desk), "the pending tip keeps waiting");
         fire(&mut p, &mut tip, w, &desk, 500);
-        assert_eq!(tip.shown.map(|s| (s.anchor, s.rect.t)), Some((RectP::wh(20, 24, 28, 28), 200 + 52 + 8)));
+        assert_eq!(tip.shown.map(|s| (s.anchor, s.rect.t)), Some((RectP::wh(20, 24, 28, 28), 200 + 52 + 6)));
     }
 
     #[test]

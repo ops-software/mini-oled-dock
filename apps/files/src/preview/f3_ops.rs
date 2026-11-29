@@ -1,9 +1,10 @@
 //! Preview scenes of FC-OPS (F3.2, F3.4): the chip while a delete runs, the chip waiting for a Windows dialog, the
-//! flyout with a running, a finished and a failed operation, and the recycle bar. Made-up names; system caption.
+//! flyout with a running, a finished and a failed operation, the recycle bar, the bar asking before a permanent
+//! delete, and the notice of rights the user lacks. Made-up names; system caption.
 
 use std::sync::Arc;
 
-use oled_trust::frame::files::{OpEvt, OpId, OpKind, UndoKind};
+use oled_trust::frame::files::{OpEvt, OpId, OpKind, Refusal, UndoKind};
 use oled_ui::harness::Harness;
 use oled_ui::host::Caption;
 use oled_ui::SizeL;
@@ -125,6 +126,23 @@ fn bar(h: &mut Harness<FilesScreen>, fakes: &Fakes) {
     h.render();
 }
 
+/// Shift+Del on the installer: the bar asks whether it goes for good.
+fn bar_permanent(h: &mut Harness<FilesScreen>, fakes: &Fakes) {
+    settle(h, fakes);
+    h.key("End");
+    h.key("Shift+Del");
+    h.render();
+}
+
+/// The helper refused a delete whose rights the user lacks: why, with File Explorer.
+fn notice_rights(h: &mut Harness<FilesScreen>, fakes: &Fakes) {
+    settle(h, fakes);
+    let detail = "report-final-v2.pdf".into();
+    fakes.ops.emit(OpsEvent::Evt(OpEvt::Refused { op: OpId(21), why: Refusal::Elevated, detail }));
+    fakes.pump(h, 1);
+    h.render();
+}
+
 fn scene(
     name: &'static str,
     cells: Cells,
@@ -141,5 +159,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("ops_chip_needs_input", Cells::Full12, documents, needs_input),
         scene("ops_flyout", Cells::Full12, three_ops, flyout),
         scene("ops_bar", Cells::Four, with_bar, bar),
+        scene("ops_bar_permanent", Cells::Four, documents, bar_permanent),
+        scene("ops_notice_rights", Cells::Four, documents, notice_rights),
     ]
 }

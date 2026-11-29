@@ -1,0 +1,40 @@
+Button "Collapse to icons  Ctrl+B" [focusable]
+Tree
+  TreeItem "Processes" [focusable] level 1
+  TreeItem "Performance" [focusable] level 1
+  TreeItem "Details" [focusable, selected] level 1
+  TreeItem "Settings" [focusable] level 1
+SearchInput "Search processes" [focusable] ""
+Label "Details"
+Toolbar "Commands for the selection"
+ColumnHeader "Name" [focusable]
+ColumnHeader "PID" [focusable]
+ColumnHeader "Status" [focusable]
+ColumnHeader "User" [focusable]
+ColumnHeader "CPU" [focusable]
+ColumnHeader "Memory" [focusable]
+ColumnHeader "Image" [focusable]
+ColumnHeader "Priority" [focusable]
+ColumnHeader "Threads" [focusable]
+ColumnHeader "Handles" [focusable]
+ColumnHeader "Session" [focusable]
+ColumnHeader "Command line" [focusable]
+ColumnHeader "Path" [focusable]
+Table "Name" [focusable] 0 of 15
+  Row "Ember, CPU 12.2 %, memory 320 MB, I/O 7.81 KB/s" [focusable] 1 of 15
+  Row "Ember, CPU 6.5 %, memory 210 MB, I/O 41.0 KB/s" [focusable] 2 of 15
+  Row "Ember, CPU 2.1 %, memory 470 MB, I/O 0.98 KB/s" [focusable] 3 of 15
+  Row "Prism, CPU 1.5 %, memory 160 MB, I/O 8.79 KB/s" [focusable] 4 of 15
+  Row "System, CPU 0.4 %, memory 205 KB, I/O 4.88 KB/s" [focusable] 5 of 15
+  Row "File Explorer, CPU 0.3 %, memory 180 MB, I/O 2.93 KB/s" [focusable] 6 of 15
+  Row "Nova, CPU 0.3 %, memory 34.0 MB, I/O 0" [focusable] 7 of 15
+  Row "Ember, CPU 0.2 %, memory 92.0 MB, I/O 0" [focusable] 8 of 15
+  Row "Service host, CPU 0.1 %, memory 24.0 MB, I/O 1.95 KB/s" [focusable] 9 of 15
+  Row "Syncer, CPU 0.1 %, memory 45.0 MB, I/O 2.93 KB/s" [focusable] 10 of 15
+  Row "ember_report, CPU 0 %, memory 6.00 MB, I/O 0" [focusable] 11 of 15
+  Row "Service host, CPU 0 %, memory 15.0 MB, I/O 0" [focusable] 12 of 15
+  Row "Harbor, CPU 0 %, memory 58.0 MB, I/O 0" [focusable] 13 of 15
+  Row "Quill, CPU 0 %, memory 230 MB, I/O 0" [focusable] 14 of 15
+  Row "System Idle Process, CPU 60.0 %, memory 10.2 KB, I/O 0" [focusable] 15 of 15
+Button "Pause" [focusable]
+Status "14 processes · 411 threads · Refreshing every 1 s"

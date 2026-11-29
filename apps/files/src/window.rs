@@ -22,9 +22,11 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use crate::drives::DriveCache;
 use crate::format::Fmt;
 use crate::hub::Hub;
+use crate::icons::ArtBook;
 use crate::keys::{self, Cmd};
-use crate::listing::{CancelToken, EnumJob, Gen, TabId, WidePath};
-use crate::model::{key_of, ColKind, IconKey, Listing};
+use crate::knownfolders::KnownFolders;
+use crate::listing::{CancelToken, EnumJob, Gen, TabId, ViewFilter, WidePath};
+use crate::model::{key_of, ColKind, Listing};
 use crate::msg::{Fwd, JobDone, Msg};
 use crate::nav::{BatchVerdict, NavEffect, NavTimer, Page};
 use crate::navcache::NavCache;
@@ -38,8 +40,8 @@ use crate::types::TypeNames;
 use crate::undo::UndoStack;
 use crate::watch::WatchId;
 use crate::{
-    bar, chrome, complete, drives, home, icons, instance, linger, live, menu, names, notices, open, ops_ui, opswin,
-    pathline, pins, rename, sidebar, status, tab, toolbar, toolmenus, types, view,
+    bar, chrome, clip_files, complete, details_pane, drives, home, icons, instance, linger, live, menu, names, notices,
+    open, ops_ui, opswin, pathline, pins, rename, sidebar, status, tab, toolbar, toolmenus, types, view,
 };
 
 /// The start-up window's first tab: app.rs enumerates for it before Shared exists (F1a.10 step 5).
@@ -79,17 +81,27 @@ pub struct Shared {
     /// The shell host's warm-up has begun (the prespawn timer or a right button down): per-item icons wait for it, so
     /// the host never starts before 500 ms after the first frame.
     pub host_warm: Cell<bool>,
+    /// The known folders and the system drive, for the art of folders and drive roots: session.json's copy until the
+    /// start's read arrives (JobDone::KnownFolders), so the first frame already knows them.
+    pub known: RefCell<Rc<KnownFolders>>,
     /// A screen cannot open, show or move a window itself (no LoopCx in EventCx): it pushes a request here.
     pub loop_requests: RefCell<Vec<LoopReq>>,
     pub loop_event: OwnedEvent,
     /// The process's private bytes now (memory check, 4.1). Reads 0 until app.rs installs private_bytes; a test
     /// installs a script.
     pub memory: RefCell<Box<dyn Fn() -> u64>>,
+    /// The dock, as the command bar's accent item sees it (a test or a scene installs its own).
+    pub dock: RefCell<Rc<dyn toolmenus::DockLink>>,
+    /// The clipboard commands' switch, gate::PASTE_LIVE; only a test or a scene of the commands themselves changes it.
+    pub paste_live: Cell<bool>,
+    /// What this process cut, for every window's rows.
+    pub clip: RefCell<clip_files::ClipState>,
 }
 
 impl Shared {
     pub fn new(hub: Arc<Hub>, services: Services, lang: UiLang, session: Session, types: TypeNames) -> Rc<Shared> {
         let opts = services.options.get();
+        let known = KnownFolders::from_session(&session.known, crate::knownfolders::system_drive());
         Rc::new(Shared {
             hub,
             fmt: RefCell::new(Rc::new(Fmt::system(lang))),
@@ -111,9 +123,13 @@ impl Shared {
             next_req: Cell::new(1),
             first_frame_done: Cell::new(false),
             host_warm: Cell::new(false),
+            known: RefCell::new(Rc::new(known)),
             loop_requests: RefCell::new(Vec::new()),
             loop_event: OwnedEvent::new(),
             memory: RefCell::new(Box::new(|| 0)),
+            dock: RefCell::new(Rc::new(toolmenus::RealDock)),
+            paste_live: Cell::new(crate::gate::PASTE_LIVE),
+            clip: RefCell::new(clip_files::ClipState::default()),
             services,
         })
     }
@@ -374,6 +390,7 @@ pub enum Region {
     Path,
     Sidebar,
     List,
+    Pane,
     Status,
 }
 
@@ -418,6 +435,8 @@ pub struct FilesScreen {
     pub(crate) side: sidebar::Sidebar,
     pub(crate) home: home::Home,
     pub(crate) status: status::Status,
+    /// The details pane at the right of the list.
+    pub(crate) pane: details_pane::Pane,
     pub(crate) states: view::states::States,
     pub(crate) bar: bar::RecycleBar,
     pub(crate) flyout: ops_ui::Flyout,
@@ -457,6 +476,10 @@ pub struct FilesScreen {
     pub(crate) held: crate::handoff::Held,
     /// The About dialog over the window (F4.15).
     pub(crate) about: crate::about::About,
+    /// This window's art, for its scale and high-contrast state (icons::sync_art replaces it when either changes).
+    pub(crate) art: Rc<ArtBook>,
+    /// What this window last saw of the clipboard (Paste's state) and of the process's cut.
+    pub(crate) clip: clip_files::Seen,
 }
 
 impl FilesScreen {
@@ -546,6 +569,7 @@ impl FilesScreen {
             side: sidebar::Sidebar::new(),
             home: home::Home::new(),
             status: status::Status::new(),
+            pane: details_pane::Pane::new(),
             states: view::states::States::new(),
             bar: bar::RecycleBar::new(),
             flyout: ops_ui::Flyout::new(),
@@ -575,6 +599,8 @@ impl FilesScreen {
             linger: linger::Linger::default(),
             held: crate::handoff::Held::default(),
             about: crate::about::About::default(),
+            art: Rc::new(ArtBook::empty()),
+            clip: clip_files::Seen::default(),
         }
     }
 
@@ -582,8 +608,26 @@ impl FilesScreen {
         &self.shared
     }
 
+    /// The window's art (icons::sync_art keeps it in step with the scale and high contrast).
+    pub fn art(&self) -> &Rc<ArtBook> {
+        &self.art
+    }
+
     pub fn win(&self) -> u32 {
         self.win
+    }
+
+    /// The status line (tests read where it put its parts).
+    pub fn status(&self) -> &status::Status {
+        &self.status
+    }
+
+    pub fn pane(&self) -> &details_pane::Pane {
+        &self.pane
+    }
+
+    pub fn pane_mut(&mut self) -> &mut details_pane::Pane {
+        &mut self.pane
     }
 
     pub fn tabs(&self) -> &Tabs {
@@ -599,6 +643,18 @@ impl FilesScreen {
     /// The tabs, for what opens them outside the window's own events (tests, the session's reopen).
     pub fn tabs_mut(&mut self) -> &mut Tabs {
         &mut self.tabs
+    }
+
+    pub fn states(&self) -> &view::states::States {
+        &self.states
+    }
+
+    pub fn toolbar(&self) -> &toolbar::Toolbar {
+        &self.toolbar
+    }
+
+    pub fn toolbar_mut(&mut self) -> &mut toolbar::Toolbar {
+        &mut self.toolbar
     }
 
     pub fn rects(&self) -> &Layout {
@@ -657,12 +713,13 @@ impl FilesScreen {
                 }
             }
             TableOut::ContextMenu(row, at) => menu::open_context(self, cx, row, at),
-            TableOut::RenameRequested(key) => rename::begin(self, cx, key),
+            TableOut::RenameRequested(key) => rename::ask(self, cx, key),
             TableOut::RenameCommitted(key, text) => rename::commit(self, cx, key, text),
             TableOut::RenameCancelled(key) => rename::cancel(self, cx, key),
             TableOut::SortRequested(col, dir) => view::details::sort(self, cx, col, dir),
             TableOut::SelectionChanged | TableOut::FocusChanged(_) => {
                 status::selection_changed(self, cx);
+                cx.relayout();
                 Reply::Redraw
             }
             TableOut::ColumnsChanged => {
@@ -690,6 +747,10 @@ impl FilesScreen {
             names::TIMER_NOTICE => {
                 status::on_notice_timer(self, cx);
                 Reply::None
+            }
+            names::TIMER_SEARCH => {
+                tab::on_search_timer(self, cx, TabId(id.0 & 0x00FF_FFFF));
+                Reply::Relayout
             }
             _ => Reply::None,
         }
@@ -740,19 +801,25 @@ impl FilesScreen {
                 Reply::None
             }
             JobDone::KnownFolders(list) => {
-                let mut s = self.shared.session.borrow_mut();
-                for (name, path) in list {
-                    s.known.insert(format!("{name:?}").to_ascii_lowercase(), path.to_string_lossy());
+                {
+                    let mut s = self.shared.session.borrow_mut();
+                    for (name, path) in &list {
+                        s.known.insert(name.key().to_string(), path.to_string_lossy());
+                    }
                 }
-                Reply::None
-            }
-            JobDone::StockFolderIcon(Some((px, bgra))) => {
-                for t in self.tabs.iter_mut() {
-                    t.table.model_mut().set_icon(IconKey::Folder, px, Arc::clone(&bgra));
+                let system = self.shared.known.borrow().system_drive();
+                let fresh = KnownFolders::new(list, system);
+                if **self.shared.known.borrow() == fresh {
+                    return Reply::None;
                 }
-                Reply::Redraw
+                *self.shared.known.borrow_mut() = Rc::new(fresh);
+                // Every window's folders, tabs, sidebar and Home draw the art of the read: this one at its next layout,
+                // the others at their Bump.
+                for w in self.shared.main_windows().into_iter().filter(|w| *w != self.win) {
+                    self.shared.hub.post_to(w, Msg::Fwd(Fwd::Bump));
+                }
+                Reply::Relayout
             }
-            JobDone::StockFolderIcon(None) => Reply::None,
         }
     }
 
@@ -814,6 +881,7 @@ impl FilesScreen {
             toolmenus::apply_view(self, cx);
             cx.relayout();
         }
+        view::states::drive_sweep(self, cx);
         if self.first.lost.replace(false) {
             self.on_first_frame(cx);
         }
@@ -843,14 +911,18 @@ pub(crate) fn bump_all(shared: &Shared) {
 
 impl Screen for FilesScreen {
     fn layout(&mut self, cx: &mut LayoutCx, avail: SizeP) -> SizeP {
+        icons::sync_art(self, cx.scale(), cx.tokens());
         let client = RectP::wh(0, 0, avail.w, avail.h);
         let below = chrome::layout(self, cx, client);
         let (tb_h, st_h) = (cx.px(cx.tokens().size.toolbar_h), cx.px(cx.tokens().size.status_h));
         let toolbar = RectP { b: (below.t + tb_h).min(below.b), ..below };
-        let status_r = RectP { t: (below.b - st_h).max(toolbar.b), ..below };
-        let middle = RectP { t: toolbar.b, b: status_r.t, ..below };
+        let cmdbar = RectP { t: toolbar.b, b: (toolbar.b + tb_h).min(below.b), ..below };
+        let status_r = RectP { t: (below.b - st_h).max(cmdbar.b), ..below };
+        let middle = RectP { t: cmdbar.b, b: status_r.t, ..below };
         toolbar::layout(self, cx, toolbar);
+        toolbar::layout_commands(self, cx, cmdbar);
         let body = sidebar::layout(self, cx, middle);
+        let body = details_pane::layout(self, cx, body, avail.w);
         let side = RectP { r: body.l, ..middle };
         if self.page_is_home() {
             view::states::on_home(self);
@@ -864,7 +936,8 @@ impl Screen for FilesScreen {
         bar::bar_layout(self, cx, rest);
         ops_ui::flyout_layout(self, cx, client);
         crate::about::layout(self, cx, client);
-        self.rects = Layout { client, chrome: RectP { b: below.t, ..client }, toolbar, side, body, status: status_r };
+        self.rects =
+            Layout { client, chrome: RectP { b: below.t, ..client }, toolbar, cmdbar, side, body, status: status_r };
         self.visible_due = true;
         avail
     }
@@ -876,17 +949,22 @@ impl Screen for FilesScreen {
         let page = self.tabs.active().nav.page();
         match page {
             Page::Home => home::home_paint(self, cx),
-            Page::Listing => view::details::paint(self, cx),
+            Page::Listing => {
+                view::details::paint(self, cx);
+                view::states::paint_state(self, page, self.rects.body, cx);
+            }
             other => {
                 view::details::paint(self, cx);
                 view::states::paint_state(self, other, self.rects.body, cx);
             }
         }
+        details_pane::paint(self, cx);
         status::paint(self, cx);
         bar::bar_paint(self, cx);
         ops_ui::chip_paint(self, cx);
         ops_ui::flyout_paint(self, cx);
         crate::about::paint(self, cx);
+        toolbar::paint_tip(self, cx);
         self.first_frame_check(cx);
     }
 
@@ -914,8 +992,11 @@ impl FilesScreen {
     /// reply would not lay out again, it does.
     fn settle(&mut self, r: Reply, with_selection: bool) -> Reply {
         self.record_location();
+        tab::follow_folders(self);
         let counted = status::refresh(self, with_selection);
         let paged = view::states::refresh(self);
+        let cut = clip_files::sync(self);
+        let counted = counted || toolbar::stale(self) || cut;
         if (counted || paged) && matches!(r, Reply::None | Reply::Redraw | Reply::Damage(_)) {
             return Reply::Relayout;
         }
@@ -934,6 +1015,10 @@ impl FilesScreen {
 
     fn event_inner(&mut self, cx: &mut EventCx, ev: &Event) -> Reply {
         self.after_layout(cx);
+        // The clipboard is looked at when the window activates and on an input, before the bar lays out again.
+        if matches!(ev, Event::WindowActive(true) | Event::Key { down: true, .. } | Event::PointerDown { .. }) {
+            clip_files::look(self, cx);
+        }
         // First: the About dialog, the open flyout and bar take everything, then the rename field, then the banners'
         // buttons.
         if let Some(r) = crate::about::event(self, cx, ev) {
@@ -966,7 +1051,11 @@ impl FilesScreen {
                     None => menu::on_pick(self, cx, *id),
                 };
             }
-            Event::Text(c) if self.region == Region::List && pathline::type_into(self, cx, *c) => {
+            Event::Text(c)
+                if self.region == Region::List
+                    && !toolbar::search_has_focus(self, cx)
+                    && pathline::type_into(self, cx, *c) =>
+            {
                 return Reply::Redraw;
             }
             Event::WindowActive(true) => {
@@ -1000,6 +1089,9 @@ impl FilesScreen {
             return r;
         }
         if let Some(r) = sidebar::event(self, cx, ev) {
+            return r;
+        }
+        if let Some(r) = details_pane::event(self, cx, ev) {
             return r;
         }
         if let Some(r) = status::event(self, cx, ev) {
@@ -1088,7 +1180,10 @@ pub struct Layout {
     /// The whole client area.
     pub client: RectP,
     pub chrome: RectP,
+    /// The address row.
     pub toolbar: RectP,
+    /// The command bar under it.
+    pub cmdbar: RectP,
     pub side: RectP,
     pub body: RectP,
     pub status: RectP,
@@ -1169,6 +1264,9 @@ fn install(t: &mut tab::Tab, cx: &mut EventCx, c: crate::navcache::Cached) -> Bo
     t.kept = None;
     let (kind, dir) = c.sort;
     t.sort = (kind, dir);
+    let mut c = c;
+    c.listing.set_view_filter(ViewFilter::default());
+    t.search.serial += 1;
     let old = t.table.model_mut().replace(c.listing);
     let cols = crate::view::details::columns_with_sort(t.table.columns(), kind, dir);
     t.table.set_columns(cx, cols);
@@ -1368,11 +1466,19 @@ fn show_new(s: &mut FilesScreen, cx: Option<&mut EventCx>, tab: TabId) {
     if let Some(key) = crate::view::columns::sort_key(kind) {
         fresh.sort(key, crate::view::details::dir_of(dir));
     }
-    let kept = (fresh.dir() == t.table.model().listing().dir()).then(|| kept_names(t));
+    let same = fresh.dir() == t.table.model().listing().dir();
+    let kept = same.then(|| kept_names(t));
     if kept.is_none() {
         t.kept = None;
     }
-    let old = t.table.model_mut().replace(fresh);
+    // A refresh of the folder keeps the tab's search and families on the new listing; another folder starts whole.
+    if same && t.search.applied.is_active() {
+        fresh.set_view_filter(t.search.wanted());
+    }
+    t.search.serial += 1;
+    let mut old = t.table.model_mut().replace(fresh);
+    // The cache holds whole listings: what the tab narrowed this one to is not part of the folder.
+    old.set_view_filter(ViewFilter::default());
     if let Some((at, anchor, sort)) = left {
         crate::navcache::put(&s.shared, &at, crate::navcache::Cached { listing: old, anchor, sort });
     }
@@ -1691,6 +1797,10 @@ pub(crate) fn drop_listing(s: &mut FilesScreen, id: TabId) {
     let empty = toolmenus::listing(&s.shared, dir, Gen(0));
     if let Some(t) = s.tabs.by_id_mut(id) {
         t.kept = Some(kept);
+        let mut empty = empty;
+        if t.search.applied.is_active() {
+            empty.set_view_filter(t.search.wanted());
+        }
         t.table.model_mut().replace(empty);
     }
 }
@@ -1790,8 +1900,14 @@ pub fn cmd(s: &mut FilesScreen, cx: &mut EventCx, c: Cmd) -> Reply {
             Reply::Redraw
         }
         Cmd::Escape => {
+            if toolbar::leave_search(s, cx) {
+                return Reply::Relayout;
+            }
             if status::on_escape(s, cx) {
                 return Reply::Redraw;
+            }
+            if clip_files::escape(s, cx) {
+                return Reply::Relayout;
             }
             let t = s.tabs.active_mut();
             if t.table.selection().is_empty() {
@@ -1804,15 +1920,23 @@ pub fn cmd(s: &mut FilesScreen, cx: &mut EventCx, c: Cmd) -> Reply {
     }
 }
 
-/// Path -> Sidebar -> List, skipping the regions that are empty (F1a has the list only).
+/// Address row -> Command bar -> Sidebar -> List -> Details pane, skipping the regions that are empty.
 fn cycle_region(s: &mut FilesScreen, cx: &mut EventCx, forward: bool) -> Reply {
     let mut order = Vec::new();
-    // The path bar (a Path region) arrives with F1b.
+    if !s.rects.toolbar.is_empty() {
+        order.push(Region::Path);
+    }
+    if toolbar::command_node(s, toolmenus::btn::NEW).is_some() {
+        order.push(Region::Toolbar);
+    }
     if s.rects.side.w() > 0 {
         order.push(Region::Sidebar);
     }
     if !s.page_is_home() {
         order.push(Region::List);
+    }
+    if s.pane.focus_node().is_some() {
+        order.push(Region::Pane);
     }
     if order.is_empty() {
         return Reply::None;
@@ -1828,8 +1952,18 @@ fn cycle_region(s: &mut FilesScreen, cx: &mut EventCx, forward: bool) -> Reply {
     s.region = order[next];
     if s.region == Region::List {
         cx.set_focus(oled_ui::NodeId::new(tab::TABLE_ID, 0));
+    } else if s.region == Region::Toolbar {
+        if let Some(n) = toolbar::command_node(s, toolmenus::btn::NEW) {
+            cx.set_focus(n);
+        }
     } else if s.region == Region::Sidebar {
         sidebar::focus(s, cx);
+    } else if s.region == Region::Pane {
+        if let Some(n) = s.pane.focus_node() {
+            cx.set_focus(n);
+        }
+    } else if s.region == Region::Path {
+        pathline::cmd(s, cx, Cmd::EditPath);
     }
     Reply::Redraw
 }

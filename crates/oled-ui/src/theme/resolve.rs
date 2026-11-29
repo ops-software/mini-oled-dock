@@ -1,6 +1,7 @@
 //! Token resolution (P2-kit 2.2, 2.7): the OLED table written out and the resolver from a ThemeSpec. The resolver's rules
 //! and the F-P2 mapping are filled by K1a.1.
 
+use super::accent::accent_check;
 use super::{
     ColorTokens, Corners, HcColors, Ink, Motion, MotionTokens, RadiusTokens, SizeTokens, SpaceTokens, SysOverlay,
     ThemeSpec, Tokens,
@@ -29,22 +30,22 @@ impl Tokens {
                 fg_tertiary: w(t::FG_TERTIARY),
                 fg_disabled: w(t::FG_DISABLED),
                 fg_on_selected: Ink { rgb: t::FG_ON_SELECTED, a: 255 },
-                fill_hover: w(t::FILL_HOVER),
-                fill_press: w(t::FILL_PRESS),
+                fill_hover: w(t::CLICK_HOVER),
+                fill_press: w(t::CLICK_PRESS),
                 fill_selected: w(t::FILL_SELECTED),
                 fill_selected_hot: w(255),
                 fill_selected_press: w(t::FILL_SELECTED_PRESS),
-                fill_control: w(t::FILL_CONTROL),
-                fill_control_hot: w(t::FILL_CONTROL_HOT),
-                fill_control_off: w(t::FILL_CONTROL_OFF),
-                fill_row_selected: w(t::FILL_ROW_SELECTED),
-                fill_row_selected_hot: w(t::FILL_ROW_SELECTED_HOT),
-                fill_row_selected_inactive: w(t::FILL_ROW_SELECTED_INACTIVE),
+                fill_control: w(t::CLICK_CONTROL),
+                fill_control_hot: w(t::CLICK_CONTROL_HOT),
+                fill_control_off: w(t::CLICK_CONTROL_OFF),
+                fill_row_selected: w(t::CLICK_SELECTED),
+                fill_row_selected_hot: w(t::CLICK_SELECTED_HOT),
+                fill_row_selected_inactive: w(t::CLICK_SELECTED_INACTIVE),
                 fill_text_selection: w(t::FILL_TEXT_SELECTION),
                 rim_surface: w(t::RIM_SURFACE),
-                rim_control: w(t::RIM_CONTROL),
-                rim_hover: w(t::RIM_HOVER),
-                rim_focus: w(t::RIM_FOCUS),
+                rim_control: w(t::CLICK_CONTROL_RIM),
+                rim_hover: w(t::CLICK_HOVER_RIM),
+                rim_focus: w(255),
                 separator: w(t::SEPARATOR),
                 scrim: Ink { rgb: t::BG, a: t::SCRIM },
                 scrollbar: w(t::SCROLLBAR_REST),
@@ -64,9 +65,38 @@ impl Tokens {
                 seg_hot: w(26),
                 disabled_veil: Ink { rgb: t::BG, a: 150 },
                 nav_bar: w(255),
+                fill_nav_selected: w(t::CLICK_NAV_SELECTED),
+                fill_open: w(t::CLICK_OPEN),
+                rim_open: w(t::CLICK_OPEN_RIM),
+                fill_tab_active: w(t::CLICK_TAB_ACTIVE),
+                rim_tab_active: w(t::CLICK_TAB_ACTIVE_RIM),
+                rim_field_hot: w(t::CLICK_FIELD_HOT_RIM),
+                fill_dialog: w(t::CLICK_DIALOG),
+                rim_dialog: w(t::CLICK_DIALOG_RIM),
+                fill_dialog_hot: w(t::CLICK_DIALOG_HOT),
+                rim_dialog_hot: w(t::CLICK_DIALOG_HOT_RIM),
+                fill_dialog_press: w(t::CLICK_DIALOG_PRESS),
+                fill_inline: w(t::CLICK_INLINE),
+                rim_inline: w(t::CLICK_INLINE_RIM),
+                fill_inline_hot: w(t::CLICK_INLINE_HOT),
+                rim_inline_hot: w(t::CLICK_INLINE_HOT_RIM),
+                fill_inline_press: w(t::CLICK_INLINE_PRESS),
+                fill_band: w(t::CLICK_BAND),
+                rim_band: w(t::CLICK_BAND_RIM),
+                rim_tooltip: w(t::CLICK_TOOLTIP_RIM),
+                danger_hover_fill: Ink { rgb: t::ACCENT_DANGER, a: t::CLICK_DANGER_HOVER },
+                danger_hover_rim: Ink { rgb: t::ACCENT_DANGER, a: t::CLICK_DANGER_HOVER_RIM },
+                danger_press_fill: Ink { rgb: t::ACCENT_DANGER, a: t::CLICK_DANGER_PRESS },
+                fill_field_focus: w(t::CLICK_FIELD_FOCUS),
+                accent_ui: w(255),
+                res_cpu: Ink { rgb: t::RES_CPU, a: 255 },
+                res_mem: Ink { rgb: t::RES_MEM, a: 255 },
+                res_disk: Ink { rgb: t::RES_DISK, a: 255 },
+                res_net: Ink { rgb: t::RES_NET, a: 255 },
             },
             size: SizeTokens {
                 control_h: t::CONTROL_H,
+                click_h: t::CLICK_H,
                 row_compact: t::ROW_COMPACT,
                 row_detail: t::ROW_DETAIL,
                 row_comfort: t::ROW_COMFORT,
@@ -175,11 +205,26 @@ impl Tokens {
             }
             c.accent_attention.rgb = rgb3(seed.attention);
             c.accent_danger.rgb = rgb3(seed.danger);
-            // The accent is dropped below 4.5:1 against the background.
-            c.accent = seed.accent.and_then(|a| {
+            for ink in [&mut c.danger_hover_fill, &mut c.danger_hover_rim, &mut c.danger_press_fill] {
+                ink.rgb = rgb3(seed.danger);
+            }
+            // The raw seed accent stays; the kit draws with accent_ui: the seed when it passes the gates against the
+            // background, else the foreground (white by default).
+            c.accent = seed.accent.map(|a| {
                 let rgb = rgb3(a);
-                (contrast(rgb, bg) >= 4.5).then_some(Ink::solid(rgb.0, rgb.1, rgb.2))
+                Ink::solid(rgb.0, rgb.1, rgb.2)
             });
+            let accent_ui = match seed.accent {
+                Some(a) if accent_check(a, seed.bg).is_ok() => {
+                    Ink::solid(u32::from(a.0), u32::from(a.1), u32::from(a.2))
+                }
+                _ => Ink { rgb: fg, a: 255 },
+            };
+            c.accent_ui = accent_ui;
+            c.rim_focus = accent_ui;
+            c.nav_bar = accent_ui;
+            c.fill_text_selection = accent_ui.with_a(t::FILL_TEXT_SELECTION);
+            c.fill_field_focus = accent_ui.with_a(t::CLICK_FIELD_FOCUS);
             // White level: the text and the selected fill scale, the text keeps its floors.
             let pct = u32::from(seed.white_level).clamp(70, 100);
             let w = (255 * pct + 50) / 100;
@@ -255,6 +300,21 @@ impl Tokens {
         tk
     }
 
+    /// The plate of a heat cell at `step` (2, 3 or 4) in the hue of its column, or None for the steps with no plate and
+    /// under high contrast (which marks heat with a bar instead).
+    pub fn heat_plate(&self, hue: Ink, step: u8) -> Option<Ink> {
+        if self.high_contrast {
+            return None;
+        }
+        let a = match step {
+            2 => t::HEAT_PLATE_2,
+            3 => t::HEAT_PLATE_3,
+            4 => t::HEAT_PLATE_4,
+            _ => return None,
+        };
+        Some(hue.with_a(a))
+    }
+
     /// The overrides resolve ignores or clamps (an unknown name, a value out of range), one line each.
     pub fn resolve_report(spec: &ThemeSpec) -> Vec<String> {
         let mut out = Vec::new();
@@ -273,25 +333,6 @@ impl Tokens {
 
 fn rgb3(c: super::Rgb) -> (u32, u32, u32) {
     (u32::from(c.0), u32::from(c.1), u32::from(c.2))
-}
-
-fn lin(c: u32) -> f64 {
-    let s = f64::from(c) / 255.0;
-    if s <= 0.03928 {
-        s / 12.92
-    } else {
-        ((s + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// WCAG relative luminance.
-fn luminance(c: (u32, u32, u32)) -> f64 {
-    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
-}
-
-fn contrast(a: (u32, u32, u32), b: (u32, u32, u32)) -> f64 {
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -351,6 +392,25 @@ fn white_inks(c: &mut ColorTokens) -> Vec<&mut Ink> {
         &mut c.seg_rim,
         &mut c.seg_hot,
         &mut c.nav_bar,
+        &mut c.fill_nav_selected,
+        &mut c.fill_open,
+        &mut c.rim_open,
+        &mut c.fill_tab_active,
+        &mut c.rim_tab_active,
+        &mut c.rim_field_hot,
+        &mut c.fill_dialog,
+        &mut c.rim_dialog,
+        &mut c.fill_dialog_hot,
+        &mut c.rim_dialog_hot,
+        &mut c.fill_dialog_press,
+        &mut c.fill_inline,
+        &mut c.rim_inline,
+        &mut c.fill_inline_hot,
+        &mut c.rim_inline_hot,
+        &mut c.fill_inline_press,
+        &mut c.fill_band,
+        &mut c.rim_band,
+        &mut c.rim_tooltip,
     ]
 }
 
@@ -376,13 +436,31 @@ fn apply_high_contrast(c: &mut ColorTokens, hc: &HcColors) {
         &mut c.fill_row_selected_inactive,
         &mut c.fill_control_hot,
         &mut c.fill_text_selection,
+        &mut c.fill_nav_selected,
+        &mut c.fill_open,
+        &mut c.fill_tab_active,
+        &mut c.fill_dialog_hot,
+        &mut c.fill_dialog_press,
+        &mut c.fill_inline,
+        &mut c.fill_inline_hot,
+        &mut c.fill_inline_press,
+        &mut c.fill_band,
+        &mut c.danger_hover_fill,
+        &mut c.danger_press_fill,
     ] {
         *ink = solid(hi);
     }
-    for ink in [&mut c.fill_control, &mut c.fill_control_off] {
+    for ink in [&mut c.fill_control, &mut c.fill_control_off, &mut c.fill_dialog, &mut c.fill_field_focus] {
         *ink = solid(win);
     }
+    c.danger_hover_rim = solid(text);
+    for ink in [&mut c.res_cpu, &mut c.res_mem, &mut c.res_disk, &mut c.res_net] {
+        *ink = solid(text);
+    }
+    c.accent_ui = solid(hi);
     c.rim_focus = solid(hi);
+    // The selection bar sits on a Highlight plate.
+    c.nav_bar = solid(hi_text);
     c.heat = [solid(win); 4];
     c.chart_fill = solid(win);
     c.scrim = Ink { rgb: win, a: t::SCRIM };
@@ -628,16 +706,16 @@ mod tests {
         assert_eq!(c.fg_on_selected, Ink::solid(0, 0, 0));
         assert_eq!(
             (c.fill_hover.a, c.fill_press.a, c.fill_selected.a, c.fill_selected_hot.a, c.fill_selected_press.a),
-            (20, 36, 235, 255, 200)
+            (26, 42, 235, 255, 200)
         );
-        assert_eq!((c.fill_control.a, c.fill_control_hot.a, c.fill_control_off.a), (16, 28, 10));
+        assert_eq!((c.fill_control.a, c.fill_control_hot.a, c.fill_control_off.a), (15, 28, 10));
         assert_eq!(
             (c.fill_row_selected.a, c.fill_row_selected_hot.a, c.fill_row_selected_inactive.a, c.fill_text_selection.a),
-            (48, 56, 28, 70)
+            (34, 44, 22, 70)
         );
         assert_eq!(
             (c.rim_surface.a, c.rim_control.a, c.rim_hover.a, c.rim_focus.a, c.separator.a),
-            (22, 34, 18, 160, 30)
+            (22, 38, 46, 255, 30)
         );
         assert_eq!(c.scrim, Ink { rgb: (0, 0, 0), a: 153 });
         assert_eq!((c.scrollbar.a, c.scrollbar_hot.a), (50, 110));
@@ -646,6 +724,14 @@ mod tests {
         assert_eq!(c.accent_attention, Ink::solid(0xFF, 0x8C, 0x00));
         assert_eq!(c.accent_danger, Ink::solid(0xFF, 0x45, 0x3A));
         assert_eq!(c.accent, None);
+        assert_eq!(c.accent_ui, Ink::white(255));
+        assert_eq!(c.rim_focus, c.accent_ui);
+        assert_eq!(c.nav_bar, c.accent_ui);
+        assert_eq!(c.fill_text_selection, Ink::white(70));
+        assert_eq!(c.fill_field_focus, Ink::white(16));
+        assert_eq!((c.res_cpu, c.res_mem), (Ink::solid(0x4E, 0xA4, 0xE8), Ink::solid(0x91, 0x63, 0xD5)));
+        assert_eq!((c.res_disk, c.res_net), (Ink::solid(0x4C, 0xCB, 0x9A), Ink::solid(0xD4, 0x5A, 0x92)));
+        assert_eq!(t.size.click_h, 32);
         assert_eq!((c.toggle_off_track.a, c.toggle_off_rim.a, c.toggle_off_knob.a, c.slider_rail.a), (40, 70, 160, 60));
         assert_eq!((c.seg_track.a, c.seg_rim.a, c.seg_hot.a, c.nav_bar.a), (14, 40, 26, 255));
         assert_eq!(c.disabled_veil, Ink { rgb: (0, 0, 0), a: 150 });
@@ -732,6 +818,47 @@ mod tests {
         assert_eq!(c.accent_attention, o.accent_attention);
         assert_eq!(c.accent_danger, o.accent_danger);
         assert_eq!(c.accent, None);
+        // The fallback accent follows the foreground; the white click inks follow it too.
+        assert_eq!(c.accent_ui, Ink { rgb: (255, 240, 220), a: 255 });
+        assert_eq!(c.rim_hover, Ink { rgb: (255, 240, 220), a: 46 });
+        assert_eq!(c.fill_band, Ink { rgb: (255, 240, 220), a: 11 });
+    }
+
+    #[test]
+    fn every_click_token_has_its_table_value() {
+        let c = Tokens::oled().color;
+        let w = Ink::white;
+        let d = |a: u32| Ink { rgb: (0xFF, 0x45, 0x3A), a };
+        assert_eq!((c.fill_hover, c.rim_hover, c.fill_press), (w(26), w(46), w(42)));
+        assert_eq!((c.fill_row_selected, c.fill_row_selected_hot, c.fill_row_selected_inactive), (w(34), w(44), w(22)));
+        assert_eq!(c.fill_nav_selected, w(28));
+        assert_eq!(
+            (c.fill_control, c.rim_control, c.fill_control_hot, c.fill_control_off),
+            (w(15), w(38), w(28), w(10))
+        );
+        assert_eq!((c.fill_open, c.rim_open), (w(38), w(58)));
+        assert_eq!((c.fill_tab_active, c.rim_tab_active), (w(22), w(42)));
+        assert_eq!(c.rim_field_hot, w(68));
+        assert_eq!((c.fill_dialog, c.rim_dialog, c.fill_dialog_hot, c.rim_dialog_hot), (w(22), w(51), w(34), w(68)));
+        assert_eq!(c.fill_dialog_press, w(44));
+        assert_eq!((c.fill_inline, c.rim_inline, c.fill_inline_hot, c.rim_inline_hot), (w(38), w(58), w(46), w(68)));
+        assert_eq!(c.fill_inline_press, w(58));
+        assert_eq!((c.fill_band, c.rim_band, c.rim_tooltip), (w(11), w(29), w(58)));
+        assert_eq!((c.danger_hover_fill, c.danger_hover_rim, c.danger_press_fill), (d(26), d(89), d(51)));
+        assert_eq!(c.fill_field_focus, w(16));
+        // The dock's own constants keep their values.
+        assert_eq!((t::FILL_HOVER, t::FILL_PRESS, t::RIM_HOVER, t::RIM_FOCUS, t::CONTROL_H), (20, 36, 18, 160, 28));
+        assert_eq!((t::FILL_CONTROL, t::FILL_CONTROL_HOT, t::RIM_CONTROL), (16, 28, 34));
+    }
+
+    #[test]
+    fn danger_plates_follow_the_seed_danger() {
+        let mut s = spec();
+        s.look.seed.danger = Rgb(200, 10, 20);
+        let c = Tokens::resolve(&s, &SysOverlay::none()).color;
+        assert_eq!(c.danger_hover_fill, Ink { rgb: (200, 10, 20), a: 26 });
+        assert_eq!(c.danger_hover_rim, Ink { rgb: (200, 10, 20), a: 89 });
+        assert_eq!(c.danger_press_fill, Ink { rgb: (200, 10, 20), a: 51 });
     }
 
     #[test]
@@ -806,12 +933,70 @@ mod tests {
     }
 
     #[test]
-    fn accent_below_4_5_to_1_is_dropped() {
-        let mut s = spec();
-        s.look.seed.accent = Some(Rgb(40, 40, 200));
-        assert_eq!(Tokens::resolve(&s, &SysOverlay::none()).color.accent, None);
-        s.look.seed.accent = Some(Rgb(255, 214, 10));
-        assert_eq!(Tokens::resolve(&s, &SysOverlay::none()).color.accent, Some(Ink::solid(255, 214, 10)));
+    fn accent_ui_follows_the_gates() {
+        let ui = |a: Option<Rgb>, bg: Rgb| {
+            let mut s = spec();
+            s.look.seed.accent = a;
+            s.look.seed.bg = bg;
+            Tokens::resolve(&s, &SysOverlay::none()).color
+        };
+        // A preset is the accent, and drives the ring, the bar, the text selection and the field focus.
+        let c = ui(Some(Rgb(0x6C, 0xB6, 0xFF)), Rgb(0, 0, 0));
+        assert_eq!(c.accent_ui, Ink::solid(0x6C, 0xB6, 0xFF));
+        assert_eq!(c.rim_focus, c.accent_ui);
+        assert_eq!(c.nav_bar, c.accent_ui);
+        assert_eq!(c.fill_text_selection, c.accent_ui.with_a(70));
+        assert_eq!(c.fill_field_focus, c.accent_ui.with_a(16));
+        assert_eq!(c.accent, Some(Ink::solid(0x6C, 0xB6, 0xFF)));
+        // A seed that fails a gate resolves to white; the raw seed stays in accent.
+        for bad in [Rgb(40, 40, 200), Rgb(0xFF, 0x8C, 0x00), Rgb(0xFF, 0x45, 0x3A)] {
+            let c = ui(Some(bad), Rgb(0, 0, 0));
+            assert_eq!(c.accent_ui, Ink::white(255), "{bad:?}");
+            assert_eq!(c.rim_focus, Ink::white(255));
+            assert_eq!(c.accent, Some(Ink::solid(u32::from(bad.0), u32::from(bad.1), u32::from(bad.2))));
+        }
+        // The gate looks at the resolved background: Lavanda is fine on Navy, dark blue is not.
+        assert_eq!(ui(Some(Rgb(0xB4, 0xA2, 0xFF)), Rgb(0x0E, 0x1A, 0x33)).accent_ui, Ink::solid(0xB4, 0xA2, 0xFF));
+        assert_eq!(ui(Some(Rgb(0x30, 0x40, 0x90)), Rgb(0x0E, 0x1A, 0x33)).accent_ui, Ink::white(255));
+    }
+
+    #[test]
+    fn every_preset_resolves_to_itself_on_every_background() {
+        for bg in [
+            (0, 0, 0),
+            (0x1C, 0x1C, 0x1E),
+            (0x1A, 0x22, 0x2D),
+            (0x0E, 0x1A, 0x33),
+            (0x26, 0x16, 0x30),
+            (0x2E, 0x11, 0x19),
+            (0x10, 0x26, 0x1B),
+        ] {
+            for (name, rgb) in crate::theme::ACCENT_PRESETS {
+                let mut s = spec();
+                s.look.seed.bg = Rgb(bg.0, bg.1, bg.2);
+                s.look.seed.accent = Some(rgb);
+                let c = Tokens::resolve(&s, &SysOverlay::none()).color;
+                assert_eq!(
+                    c.accent_ui,
+                    Ink::solid(u32::from(rgb.0), u32::from(rgb.1), u32::from(rgb.2)),
+                    "{name} on {bg:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn heat_plates_take_the_column_hue() {
+        let t = Tokens::oled();
+        let hue = t.color.res_cpu;
+        assert_eq!(t.heat_plate(hue, 0), None);
+        assert_eq!(t.heat_plate(hue, 1), None);
+        assert_eq!(t.heat_plate(hue, 2), Some(hue.with_a(26)));
+        assert_eq!(t.heat_plate(hue, 3), Some(hue.with_a(43)));
+        assert_eq!(t.heat_plate(hue, 4), Some(hue.with_a(66)));
+        assert_eq!(t.heat_plate(hue, 5), None);
+        let sys = SysOverlay { high_contrast: Some(hc()), reduced_motion: false, text_scale: 1.0 };
+        assert_eq!(Tokens::resolve(&spec(), &sys).heat_plate(hue, 3), None);
     }
 
     #[test]
@@ -886,6 +1071,54 @@ mod tests {
         for ink in c.heat {
             assert_eq!(ink, Ink { rgb: h.window, a: 255 });
         }
+        let solid = |rgb: (u32, u32, u32)| Ink { rgb, a: 255 };
+        // The accent is ignored and no hue is left.
+        assert_eq!(c.accent, None);
+        assert_eq!(c.accent_ui, solid(h.highlight));
+        assert_eq!(c.nav_bar, solid(h.highlight_text));
+        for ink in [
+            c.fill_nav_selected,
+            c.fill_open,
+            c.fill_tab_active,
+            c.fill_inline,
+            c.fill_inline_hot,
+            c.fill_inline_press,
+            c.fill_band,
+            c.fill_dialog_hot,
+            c.fill_dialog_press,
+            c.danger_hover_fill,
+            c.danger_press_fill,
+            c.fill_row_selected_hot,
+            c.fill_row_selected_inactive,
+        ] {
+            assert_eq!(ink, solid(h.highlight));
+        }
+        for ink in [c.fill_control, c.fill_control_off, c.fill_dialog, c.fill_field_focus] {
+            assert_eq!(ink, solid(h.window));
+        }
+        for ink in [
+            c.rim_control,
+            c.rim_hover,
+            c.rim_open,
+            c.rim_tab_active,
+            c.rim_field_hot,
+            c.rim_dialog,
+            c.rim_dialog_hot,
+            c.rim_inline,
+            c.rim_inline_hot,
+            c.rim_band,
+            c.rim_tooltip,
+            c.danger_hover_rim,
+            c.res_cpu,
+            c.res_mem,
+            c.res_disk,
+            c.res_net,
+        ] {
+            assert_eq!(ink, solid(h.window_text));
+        }
+        let mut s = spec();
+        s.look.seed.accent = Some(Rgb(0x6C, 0xB6, 0xFF));
+        assert_eq!(Tokens::resolve(&s, &sys).color.accent_ui, solid(h.highlight));
     }
 
     #[test]

@@ -866,10 +866,9 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             LRESULT(0)
         }
         WM_DOCK_OPEN_SETTINGS => {
-            if wp.0 == msg::SETTINGS_PAGE_LAUNCHER {
-                settings_window::open_at(settings_pages::Page::Launcher);
-            } else {
-                settings_window::open();
+            match settings_page_of(wp.0) {
+                Some(page) => settings_window::open_at(page),
+                None => settings_window::open(),
             }
             LRESULT(0)
         }
@@ -1483,6 +1482,16 @@ fn version_line() -> String {
     format!("mini-oled-dock {}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The page a `WM_DOCK_OPEN_SETTINGS` wParam names (msg.rs); None opens Settings as it is: 0, and any value this dock
+/// does not know (a newer app's).
+fn settings_page_of(wp: usize) -> Option<settings_pages::Page> {
+    match wp {
+        msg::SETTINGS_PAGE_LAUNCHER => Some(settings_pages::Page::Launcher),
+        msg::SETTINGS_PAGE_APPEARANCE => Some(settings_pages::Page::Appearance),
+        _ => None,
+    }
+}
+
 /// `--settings`: posts `WM_DOCK_OPEN_SETTINGS` to the running dock. 0 = posted, 1 = no dock or post failed.
 fn open_settings_cli() -> u8 {
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId};
@@ -1540,8 +1549,6 @@ fn main() -> std::process::ExitCode {
     // downloaded copy is never loaded (/DEPENDENTLOADFLAG in build.rs does the same for the imports, before main). A
     // loader without the call fails it and keeps its default order.
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    // Popup menus drawn by the system (Settings window, caption menu) come up dark: the suite is always dark.
-    oled_sys::darkmenu::init();
     let args = match parse_args() {
         Ok(a) => a,
         Err(msg) => {
@@ -1700,6 +1707,10 @@ fn main() -> std::process::ExitCode {
         if report == CliReport::MessageBox {
             let text = logger::take_say_buffer();
             if !text.is_empty() {
+                // The box's caption menu comes up dark, as the dock's own menus: the suite is always dark.
+                if roles::dark_menus(role) == roles::DarkMenus::BeforeReport {
+                    oled_sys::darkmenu::init();
+                }
                 let wtext: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
                 let icon = if code == 0 { MB_ICONINFORMATION } else { MB_ICONERROR };
                 // SAFETY: `wtext` and `w!` are NUL-terminated UTF-16 strings, valid for the call.
@@ -1783,6 +1794,11 @@ fn main() -> std::process::ExitCode {
     }
     install_panic_hook();
     disable_power_throttling();
+    // Popup menus drawn by the system (the Settings window's caption menu) come up dark: the suite is always dark.
+    // Only here and before the report box (`roles::dark_menus`): the other roles show no menu.
+    if roles::dark_menus(role) == roles::DarkMenus::AtStart {
+        oled_sys::darkmenu::init();
+    }
     #[cfg(feature = "wake-probe")]
     probe::init();
     let res = run(args);
@@ -1849,6 +1865,26 @@ mod tests {
         // Any wParam other than 0 is TRUE; other messages are not session messages.
         assert_eq!(step(WM_ENDSESSION, 2, 0), Some(SessionStep::SessionEnd));
         assert_eq!(step(WM_CLOSE, 1, close), None);
+    }
+
+    /// The apps open Settings on Appearance, the launcher on Launcher; 0 and an unknown value open it as it is. The
+    /// apps find the window by the class oled_sys::docklink names.
+    #[test]
+    fn settings_opens_on_the_page_the_message_names() {
+        use settings_pages::Page;
+        assert_eq!(settings_page_of(0), None);
+        assert_eq!(settings_page_of(msg::SETTINGS_PAGE_LAUNCHER), Some(Page::Launcher));
+        assert_eq!(settings_page_of(msg::SETTINGS_PAGE_APPEARANCE), Some(Page::Appearance));
+        for unknown in [3, 40, usize::MAX] {
+            assert_eq!(settings_page_of(unknown), None, "{unknown}");
+        }
+        let page = oled_sys::docklink::SettingsPage::Appearance.wparam();
+        assert_eq!(settings_page_of(page), Some(Page::Appearance));
+        // SAFETY: a `w!` literal, NUL-terminated.
+        assert_eq!(unsafe { CLASS_NAME.to_string() }.unwrap(), oled_sys::docklink::DOCK_WINDOW_CLASS);
+        let main = include_str!("main.rs");
+        let handler = &main[main.find("        WM_DOCK_OPEN_SETTINGS => {").expect("the handler")..];
+        assert!(handler[..200].contains("match settings_page_of(wp.0) {"), "the handler reads the page");
     }
 
     #[test]

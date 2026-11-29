@@ -9,7 +9,9 @@ mod image;
 pub use image::Image;
 
 use crate::command::CommandId;
-use crate::cx::{Anchor, Clipboard, Env, FrontResult, MenuId, MenuItem, PaintCx, Res, ToastSpec};
+use crate::cx::{
+    Anchor, ClipFiles, Clipboard, DropEffect, Env, FrontResult, MenuId, MenuItem, PaintCx, Res, ToastSpec,
+};
 use crate::dispatch::{Dispatcher, Effect, Input};
 use crate::event::{FocusReason, ImeEvent, Mods, MouseButton, WheelDelta};
 use crate::geom::{PointL, PointP, RectP, Scale, SizeL};
@@ -22,10 +24,27 @@ use crate::text::GdiTextEngine;
 use crate::theme::Tokens;
 use crate::w3::Canvas;
 
-/// The Harness's clipboard.
+/// The Harness's clipboard. Like the system's, a write replaces what it held and moves the sequence number on; a test
+/// that places files as another program would sets `paths`, `effect` and `files` and moves `seq` itself.
+#[derive(Clone, Debug, Default)]
 pub struct FakeClipboard {
     pub text: Option<String>,
+    /// What has_files answers.
     pub files: bool,
+    /// The file list and its drop effect (files() returns them while `files` is set).
+    pub paths: Vec<std::path::PathBuf>,
+    pub effect: DropEffect,
+    pub seq: u32,
+}
+
+impl FakeClipboard {
+    fn empty(&mut self) {
+        self.text = None;
+        self.files = false;
+        self.paths.clear();
+        self.effect = DropEffect::Copy;
+        self.seq = self.seq.wrapping_add(1);
+    }
 }
 
 impl Clipboard for FakeClipboard {
@@ -34,6 +53,7 @@ impl Clipboard for FakeClipboard {
     }
 
     fn set_text(&mut self, s: &str) -> bool {
+        self.empty();
         self.text = Some(s.to_string());
         true
     }
@@ -41,6 +61,38 @@ impl Clipboard for FakeClipboard {
     fn has_files(&mut self) -> bool {
         self.files
     }
+
+    fn files(&mut self) -> Option<ClipFiles> {
+        (self.files && !self.paths.is_empty()).then(|| ClipFiles { paths: self.paths.clone(), effect: self.effect })
+    }
+
+    fn set_files(&mut self, paths: &[std::path::PathBuf], effect: DropEffect) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        self.empty();
+        (self.files, self.paths, self.effect) = (true, paths.to_vec(), effect);
+        true
+    }
+
+    fn sequence(&mut self) -> u32 {
+        self.seq
+    }
+
+    fn clear_if(&mut self, seq: u32) -> bool {
+        if seq != self.seq {
+            return false;
+        }
+        self.empty();
+        true
+    }
+}
+
+/// The system clipboard, opened for `hwnd` (a window of the calling thread; a null handle reads and writes nothing),
+/// for Harness::use_clipboard in a disposable test.
+pub fn system_clipboard(hwnd: isize) -> Box<dyn Clipboard> {
+    let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void);
+    Box::new(crate::host::clipboard::SysClipboard { hwnd })
 }
 
 /// A menu or list popup the screen opened.
@@ -70,6 +122,8 @@ pub struct Harness<S: Screen> {
     caption: Caption,
     now: u64,
     clipboard: FakeClipboard,
+    /// The clipboard a disposable test drives the screen over in place of the fake (use_clipboard).
+    system: Option<Box<dyn Clipboard>>,
     menus: Vec<MenuSnapshot>,
     outputs: Vec<String>,
     last: Option<Image>,
@@ -94,7 +148,8 @@ impl<S: Screen> Harness<S> {
             lang: UiLang::EN,
             caption: Caption::System,
             now: 0,
-            clipboard: FakeClipboard { text: None, files: false },
+            clipboard: FakeClipboard::default(),
+            system: None,
             menus: Vec::new(),
             outputs: Vec::new(),
             last: None,
@@ -366,7 +421,11 @@ impl<S: Screen> Harness<S> {
             caption: self.caption,
             caption_spike: false,
         };
-        self.disp.command(&mut self.screen, env, &mut self.res, &mut self.clipboard, id);
+        let clip: &mut dyn Clipboard = match self.system.as_mut() {
+            Some(c) => c.as_mut(),
+            None => &mut self.clipboard,
+        };
+        self.disp.command(&mut self.screen, env, &mut self.res, clip, id);
         self.apply();
     }
 
@@ -380,6 +439,13 @@ impl<S: Screen> Harness<S> {
 
     pub fn clipboard(&mut self) -> &mut FakeClipboard {
         &mut self.clipboard
+    }
+
+    /// Every clipboard call of the screen goes to `c` from now on (None: the FakeClipboard again). Only the disposable
+    /// tests of CI's throwaway runners hand it the system's (system_clipboard); every other test keeps the fake.
+    pub fn use_clipboard(&mut self, c: Option<Box<dyn Clipboard>>) -> &mut Self {
+        self.system = c;
+        self
     }
 
     pub fn menus(&self) -> &[MenuSnapshot] {
@@ -431,7 +497,11 @@ impl<S: Screen> Harness<S> {
             caption: self.caption,
             caption_spike: false,
         };
-        let reply = self.disp.input(&mut self.screen, inp, env, &mut self.res, &mut self.clipboard);
+        let clip: &mut dyn Clipboard = match self.system.as_mut() {
+            Some(c) => c.as_mut(),
+            None => &mut self.clipboard,
+        };
+        let reply = self.disp.input(&mut self.screen, inp, env, &mut self.res, clip);
         self.outputs.push(format!("{reply:?}"));
         match reply {
             crate::event::Reply::Relayout => self.dirty_layout = true,
@@ -470,7 +540,11 @@ impl<S: Screen> Harness<S> {
                     caption_spike: false,
                 };
                 let reason = FocusReason::Programmatic;
-                self.disp.set_focus(&mut self.screen, env, &mut self.res, &mut self.clipboard, Some(id), reason);
+                let clip: &mut dyn Clipboard = match self.system.as_mut() {
+                    Some(c) => c.as_mut(),
+                    None => &mut self.clipboard,
+                };
+                self.disp.set_focus(&mut self.screen, env, &mut self.res, clip, Some(id), reason);
             }
             Effect::Capture => self.disp.state.captured = self.disp.state.pressed.or(self.disp.state.hot),
             Effect::Release => self.disp.state.captured = None,
@@ -770,6 +844,26 @@ mod tests {
         assert_eq!(log[1], "copy 0x3 [] front Some(Foreground)", "a headless window gets the foreground");
         assert_eq!(log[2], "front before: Some(Foreground)");
         assert_eq!(h.window_requests().len(), 6);
+    }
+
+    #[test]
+    fn the_fake_clipboard_holds_one_thing_and_counts_its_changes() {
+        let mut c = FakeClipboard::default();
+        let p = vec![std::path::PathBuf::from(r"C:\made-up\a.txt")];
+        assert!(!c.set_files(&[], DropEffect::Copy), "an empty list writes nothing");
+        assert_eq!((c.files(), c.seq), (None, 0));
+        assert!(c.set_files(&p, DropEffect::Move));
+        assert!(c.has_files());
+        assert_eq!(c.files(), Some(ClipFiles { paths: p.clone(), effect: DropEffect::Move }));
+        let seq = c.sequence();
+        assert!(c.set_text("x"), "text replaces the files");
+        assert!(!c.has_files() && c.files().is_none());
+        assert_ne!(c.sequence(), seq);
+        assert!(!c.clear_if(seq), "a stale sequence number empties nothing");
+        assert_eq!(c.text.as_deref(), Some("x"));
+        let now = c.sequence();
+        assert!(c.clear_if(now));
+        assert!(c.text.is_none() && c.sequence() != now);
     }
 
     #[test]

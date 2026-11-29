@@ -117,6 +117,25 @@ fn bench_filter_100k() {
     let q = FilterQuery { text: "7".into() };
     let ms = median((0..5).map(|_| ms_of(&mut || assert!(!s.filter(&q, Gen(1)).0.is_empty()))).collect());
     println!("bench: files filter_100k {ms:.1} ms");
+    // The window's own use: an accented query (folded to ASCII) and the view filter with a family, on the same store.
+    let accented = FilterQuery { text: "7\u{e9}".into() };
+    let ms_accent = median((0..5).map(|_| ms_of(&mut || drop(s.filter(&accented, Gen(1))))).collect());
+    println!("bench: files filter_100k accented {ms_accent:.1} ms");
+    assert!(ms_accent <= 16.0 * slack(), "median {ms_accent} ms over the recorded 16 ms");
+    let mut view = big_store();
+    let ms_view = median(
+        (0..5)
+            .map(|i| {
+                let q = files_engine::listing::ViewFilter {
+                    query: if i % 2 == 0 { "7".into() } else { "8".into() },
+                    families: Default::default(),
+                };
+                ms_of(&mut || view.set_view_filter(q.clone()))
+            })
+            .collect(),
+    );
+    println!("bench: files filter_100k view {ms_view:.1} ms");
+    assert!(ms_view <= 50.0 * slack(), "median {ms_view} ms over the 50 ms of a sort");
     // Recorded only: the gate of the filter belongs to the window's frame budget (budget row files.filter_100k).
     assert!(ms <= 16.0 * slack(), "median {ms} ms over the recorded 16 ms");
 }

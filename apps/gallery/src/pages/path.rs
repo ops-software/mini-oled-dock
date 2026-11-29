@@ -2,6 +2,7 @@
 //! edit mode.
 
 use super::{s, Page};
+use oled_ui::art::{compose, Art};
 use oled_ui::command::CommandTable;
 use oled_ui::cx::{EventCx, LayoutCx, PaintCx};
 use oled_ui::event::{Event, Reply};
@@ -10,8 +11,9 @@ use oled_ui::node::{Text, WidgetId};
 use oled_ui::screen::{Screen, Widget};
 use oled_ui::strings::UiLang;
 use oled_ui::widgets::{PathBar, PathSegment};
+use std::rc::Rc;
 
-const SIZE: SizeL = SizeL { w: 720, h: 336 };
+const SIZE: SizeL = SizeL { w: 720, h: 784 };
 const ROW_H: i32 = 64;
 
 struct Bars {
@@ -76,6 +78,37 @@ pub fn page(lang: UiLang) -> Option<Page> {
     error.preview_error(Some(reason));
     let mut edit = bar(5, 4);
     edit.preview_edit(edit_text, None);
-    let bars = vec![(bar(1, 5), 688), (bar(2, 7), 300), (offline, 688), (error, 688), (edit, 688)];
+    // The click look: at rest with the drive's art, folded, a segment and a chevron under the pointer, offline, with an
+    // error and in edit mode.
+    let art = || Some(Rc::new(compose(Art::DriveSystem, 64, None)));
+    let click = |id: u32, n: usize| {
+        let mut b = bar(id, n).with_click_look();
+        b.set_first_art(art());
+        b
+    };
+    let mut seg_hot = click(12, 5);
+    seg_hot.preview_hot(Some((2, false)));
+    let mut chev_hot = click(13, 5);
+    chev_hot.preview_hot(Some((2, true)));
+    let mut click_offline = click(14, 4);
+    click_offline.set_offline(true);
+    let mut click_error = click(15, 4);
+    click_error.preview_error(Some(s(lang, "This folder is not available.", "Questa cartella non è disponibile.")));
+    let mut click_edit = click(16, 4);
+    click_edit.preview_edit(edit_text, None);
+    let bars = vec![
+        (bar(1, 5), 688),
+        (bar(2, 7), 300),
+        (offline, 688),
+        (error, 688),
+        (edit, 688),
+        (click(10, 5), 688),
+        (click(11, 7), 300),
+        (seg_hot, 688),
+        (chev_hot, 688),
+        (click_offline, 688),
+        (click_error, 688),
+        (click_edit, 688),
+    ];
     Some(Page { name: "path", size: SIZE, states: 1, screen: Box::new(Bars { bars, commands: CommandTable::new() }) })
 }

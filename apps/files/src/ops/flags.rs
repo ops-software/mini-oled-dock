@@ -1,13 +1,21 @@
-//! The IFileOperation flags of each operation (OP2). Pure: the host passes its own pre-flight collision count for the
-//! chunk being run (never a number from the UI), the FS-3 a constant and the test switch.
+//! The IFileOperation flags of each operation. Pure: the host passes its own pre-flight collision count for the
+//! chunk being run (never a number from the UI), the dialogs-under-silent constant and the test switch.
 //!
 //! - Copy, Move: FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOF_SILENT, except that "Decide each" (AskSystem) with collisions
 //!   in the chunk runs without FOF_SILENT unless the system's dialogs show under it (DIALOGS_UNDER_SILENT); ReplaceAll
 //!   adds FOF_NOCONFIRMATION. SkipAll is never a flag: the pre-flight removes the colliding items.
 //! - Recycle: FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOF_SILENT, never FOF_NOCONFIRMATION.
-//! - DeletePermanent: FOF_NOCONFIRMATION | FOF_SILENT, never FOF_ALLOWUNDO.
-//! - Rename: FOF_ALLOWUNDO | FOF_SILENT. NewFolder: FOF_SILENT | FOF_RENAMEONCOLLISION.
+//! - DeletePermanent: FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI, never FOF_ALLOWUNDO.
+//! - Rename: FOF_ALLOWUNDO | FOF_SILENT | FOF_NOERRORUI. NewFolder: FOF_SILENT | FOF_RENAMEONCOLLISION |
+//!   FOF_NOERRORUI.
 //! - test_no_ui (a debug build with FILES_TEST_NO_UI=1) adds FOF_NOERRORUI and nothing else.
+//!
+//! No elevation prompt: the shell offers one from its error dialog ("You need permission ... Continue") and, under
+//! FOF_NOERRORUI, only with FOFX_SHOWELEVATIONPROMPT, which no kind ever carries (nor FOFX_REQUIREELEVATION). The
+//! kinds that need no dialog of Windows (DeletePermanent, Rename, NewFolder) run under FOF_NOERRORUI: an item the
+//! user's rights cannot change fails and is reported, a nested one of a permanent delete included. Recycle keeps the
+//! error UI so that FOF_WANTNUKEWARNING's question is never lost; the runner refuses an item whose rights do not
+//! allow it before any IFileOperation exists (places.rs), so Windows has no rights to ask for.
 
 use oled_trust::frame::files::{Conflicts, OpKind};
 use windows::Win32::UI::Shell::{
@@ -30,9 +38,9 @@ pub fn op_flags(kind: OpKind, c: Conflicts, collisions: u32, dialogs_under_silen
             f
         }
         OpKind::Recycle => FOF_ALLOWUNDO.0 | FOF_WANTNUKEWARNING.0 | FOF_SILENT.0,
-        OpKind::DeletePermanent => FOF_NOCONFIRMATION.0 | FOF_SILENT.0,
-        OpKind::Rename => FOF_ALLOWUNDO.0 | FOF_SILENT.0,
-        OpKind::NewFolder => FOF_SILENT.0 | FOF_RENAMEONCOLLISION.0,
+        OpKind::DeletePermanent => FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0,
+        OpKind::Rename => FOF_ALLOWUNDO.0 | FOF_SILENT.0 | FOF_NOERRORUI.0,
+        OpKind::NewFolder => FOF_SILENT.0 | FOF_RENAMEONCOLLISION.0 | FOF_NOERRORUI.0,
         // Never run as such: an undo or a resume runs as the concrete kinds of its plan.
         OpKind::Undo | OpKind::Resume => FOF_ALLOWUNDO.0 | FOF_SILENT.0,
     };
@@ -48,7 +56,7 @@ pub fn test_no_ui_from(debug: bool, var: Option<&str>) -> bool {
     debug && var == Some("1")
 }
 
-/// FILES_TEST_DIALOGS_UNDER_SILENT=1 overrides the FS-3 a constant in a debug build only. Pure.
+/// FILES_TEST_DIALOGS_UNDER_SILENT=1 overrides the dialogs-under-silent constant in a debug build only. Pure.
 pub fn dialogs_under_silent_from(debug: bool, constant: bool, var: Option<&str>) -> bool {
     constant || (debug && var == Some("1"))
 }
@@ -56,6 +64,7 @@ pub fn dialogs_under_silent_from(debug: bool, constant: bool, var: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Shell::{FOFX_REQUIREELEVATION, FOFX_SHOWELEVATIONPROMPT};
 
     const KINDS: [OpKind; 8] = [
         OpKind::Copy,
@@ -70,16 +79,17 @@ mod tests {
     const CONFLICTS: [Conflicts; 3] = [Conflicts::AskSystem, Conflicts::ReplaceAll, Conflicts::SkipAll];
 
     /// The pinned value of every combination without test_no_ui (FOF_ALLOWUNDO 64, FOF_NOCONFIRMMKDIR 512,
-    /// FOF_SILENT 4, FOF_NOCONFIRMATION 16, FOF_WANTNUKEWARNING 16384, FOF_RENAMEONCOLLISION 8).
+    /// FOF_SILENT 4, FOF_NOCONFIRMATION 16, FOF_WANTNUKEWARNING 16384, FOF_RENAMEONCOLLISION 8, FOF_NOERRORUI 1024).
     fn pinned(kind: OpKind, c: Conflicts, collisions: u32, dus: bool) -> u32 {
         match (kind, c, collisions, dus) {
             (OpKind::Copy | OpKind::Move, Conflicts::AskSystem, 1, false) => 576,
             (OpKind::Copy | OpKind::Move, Conflicts::ReplaceAll, _, _) => 596,
             (OpKind::Copy | OpKind::Move, _, _, _) => 580,
             (OpKind::Recycle, _, _, _) => 16_452,
-            (OpKind::DeletePermanent, _, _, _) => 20,
-            (OpKind::Rename | OpKind::Undo | OpKind::Resume, _, _, _) => 68,
-            (OpKind::NewFolder, _, _, _) => 12,
+            (OpKind::DeletePermanent, _, _, _) => 1_044,
+            (OpKind::Rename, _, _, _) => 1_092,
+            (OpKind::Undo | OpKind::Resume, _, _, _) => 68,
+            (OpKind::NewFolder, _, _, _) => 1_036,
         }
     }
 
@@ -129,10 +139,16 @@ mod tests {
             assert_eq!(!has(FOF_SILENT.0), loud, "FOF_SILENT is dropped only for Decide-each with collisions");
             assert_eq!(
                 f & !FOF_NOERRORUI.0,
-                op_flags(kind, c, collisions, dus, false),
+                op_flags(kind, c, collisions, dus, false) & !FOF_NOERRORUI.0,
                 "test_no_ui adds only NOERRORUI"
             );
-            assert_eq!(has(FOF_NOERRORUI.0), tnu);
+            let quiet = matches!(kind, OpKind::DeletePermanent | OpKind::Rename | OpKind::NewFolder);
+            assert_eq!(
+                has(FOF_NOERRORUI.0),
+                tnu || quiet,
+                "{kind:?}: Windows' error dialogs only where a question waits"
+            );
+            assert!(!has(FOFX_SHOWELEVATIONPROMPT.0) && !has(FOFX_REQUIREELEVATION.0), "never an elevation prompt");
         });
     }
 

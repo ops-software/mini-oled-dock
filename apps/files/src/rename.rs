@@ -1,5 +1,6 @@
-//! Rename in place and new folder (P3-files-app 2.2; FC-RENAME fills it, F3.7, F3.8): the field sits on the cell;
-//! every change goes through ops_ui::request.
+//! Rename in place and new folder: the field sits on the cell; every change goes through ops_ui::request. While
+//! files may not change in the folder (a build switch, or a folder outside the test roots), F2, the slow second click,
+//! the menu's Rename and Ctrl+Shift+N show the not-available notice with Open in File Explorer and open nothing.
 
 use oled_trust::frame::files::{Location, OpId};
 use oled_ui::model::{CellOut, ColId, ListModel, RowKey, ScrollTo, Selection, TableModel};
@@ -11,6 +12,7 @@ use crate::listing::collate::utf16_to_wtf8;
 use crate::listing::{TabId, WidePath};
 use crate::model::{id_of, key_of, push_wtf8_lossy, ColKind};
 use crate::ops_ui::{self, MutReq};
+use crate::toolmenus::{self, Why};
 use crate::tr::{k, t, tf};
 use crate::window::FilesScreen;
 
@@ -127,6 +129,15 @@ fn row_key_of(s: &FilesScreen, p: &WidePath) -> Option<RowKey> {
     listing.find(&name).map(key_of)
 }
 
+/// F2 and the slow second click on a row: the field, or, while files may not change here, the not-available notice.
+pub fn ask(s: &mut FilesScreen, cx: &mut EventCx, key: RowKey) -> Reply {
+    if toolmenus::avail(s).rename == Some(Why::NotInAlpha) {
+        crate::menu::not_in_beta(s, cx);
+        return Reply::Redraw;
+    }
+    begin(s, cx, key)
+}
+
 /// Selects, focuses and scrolls to the row, then begins its rename.
 fn begin_on(s: &mut FilesScreen, cx: &mut EventCx, key: RowKey) -> Reply {
     let t = s.tabs.active_mut();
@@ -137,6 +148,10 @@ fn begin_on(s: &mut FilesScreen, cx: &mut EventCx, key: RowKey) -> Reply {
 
 /// The menu's Rename and an intercepted Rename.
 pub fn begin_path(s: &mut FilesScreen, cx: &mut EventCx, p: &WidePath) -> Reply {
+    if toolmenus::avail(s).rename == Some(Why::NotInAlpha) {
+        crate::menu::not_in_beta(s, cx);
+        return Reply::Redraw;
+    }
     match row_key_of(s, p) {
         Some(key) => begin_on(s, cx, key),
         None => Reply::None,
@@ -226,8 +241,17 @@ pub fn event(s: &mut FilesScreen, cx: &mut EventCx, ev: &Event) -> Option<Reply>
     None
 }
 
-/// Ctrl+Shift+N: a folder with a free name in the shown folder; its row enters rename once the host reports it.
+/// Ctrl+Shift+N: a folder with a free name in the shown folder; its row enters rename once the host reports it. It
+/// follows New folder's own reason (toolmenus::avail): its switch off, the notice; no folder shown, nothing.
 pub fn new_folder(s: &mut FilesScreen, cx: &mut EventCx) -> Reply {
+    match toolmenus::avail(s).new_folder {
+        Some(Why::NotInAlpha) => {
+            crate::menu::not_in_beta(s, cx);
+            return Reply::Redraw;
+        }
+        Some(_) => return Reply::None,
+        None => {}
+    }
     let Location::Fs(dir) = s.tabs.active().nav.location().clone() else { return Reply::None };
     let lang = cx.lang();
     let base = t(k::FILES_RENAME_NEW_FOLDER_NAME, lang).to_string();
@@ -262,7 +286,7 @@ pub fn cmd(s: &mut FilesScreen, cx: &mut EventCx, c: Cmd) -> Reply {
         Cmd::Rename => {
             let table = &s.tabs.active().table;
             match table.focused().or_else(|| table.selection().single()) {
-                Some(key) => begin(s, cx, key),
+                Some(key) => ask(s, cx, key),
                 None => Reply::None,
             }
         }

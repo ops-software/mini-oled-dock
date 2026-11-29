@@ -38,3 +38,55 @@ TabList
   Tab "Project folder" [focusable, selected]
     Button "Close tab"
   Button "New tab" [focusable]
+TabList
+  Tab "Documents" [focusable]
+    Button "Close tab"
+  Tab "Projects 2026" [focusable, selected]
+    Button "Close tab"
+  Tab "A folder with a name too long to fit its tab" [focusable]
+    Button "Close tab"
+  Tab "Downloads" [focusable]
+    Button "Close tab"
+  Button "New tab" [focusable]
+TabList
+  Tab "Documents" [focusable]
+    Button "Close tab"
+  Tab "Projects 2026" [focusable, selected]
+    Button "Close tab"
+  Tab "A folder with a name too long to fit its tab" [focusable]
+    Button "Close tab"
+  Tab "Downloads" [focusable]
+    Button "Close tab"
+  Button "New tab" [focusable]
+TabList
+  Tab "Documents" [focusable, busy]
+    Button "Close tab"
+  Tab "Projects 2026" [focusable]
+    Button "Close tab"
+  Tab "A folder with a name too long to fit its tab" [focusable, selected]
+    Button "Close tab"
+  Tab "Downloads" [focusable, invalid]
+    Button "Close tab"
+  Button "New tab" [focusable]
+TabList
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable]
+    Button "Close tab"
+  Tab "Project folder" [focusable, selected]
+    Button "Close tab"
+  Button "New tab" [focusable]

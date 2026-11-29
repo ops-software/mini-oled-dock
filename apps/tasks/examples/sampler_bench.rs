@@ -4,9 +4,13 @@
 //!
 //! Prints one JSON line:
 //! {"bench":"sampler","build":..,"processes":..,"tick_p50_us":..,"tick_p95_us":..,"path_first_us":..,
-//!  "path_p95_us":..,"cpu_ms":..,"hidden_iterations":..,"hidden_wakes":..}
+//!  "path_p95_us":..,"cpu_ms":..,"hidden_iterations":..,"hidden_wakes":..,"sys_tick_p95_us":..,
+//!  "sys_thread_ms":..,"sys_thread_pct":..,"sys_reads":..,"sys_hidden_reads":..}
 //! cpu_ms is this process's kernel plus user time over the visible phase; hidden_* count the sampler thread's loops
-//! and wake-ups over the hidden phase (both must be 0).
+//! and wake-ups over the hidden phase (both must be 0). The sys_* fields come from a second run of the same host with
+//! the disk, adapter and processor needs on: the tick's p95, the "tasks-sys" thread's own CPU time (sys_thread_pct is
+//! its share of one core over the phase, in percent, to three decimals), its reads, and its reads while hidden (must
+//! be 0).
 
 const MAX_SECS: u64 = 3600;
 
@@ -45,12 +49,17 @@ struct Report {
     cpu_ms: u64,
     hidden_iterations: u64,
     hidden_wakes: u64,
+    sys_tick_p95_us: u32,
+    sys_thread_ms: u64,
+    sys_thread_pct: f64,
+    sys_reads: u64,
+    sys_hidden_reads: u64,
 }
 
 impl Report {
     fn json(&self) -> String {
         format!(
-            "{{\"bench\":\"sampler\",\"build\":{},\"processes\":{},\"tick_p50_us\":{},\"tick_p95_us\":{},\"path_first_us\":{},\"path_p95_us\":{},\"cpu_ms\":{},\"hidden_iterations\":{},\"hidden_wakes\":{}}}",
+            "{{\"bench\":\"sampler\",\"build\":{},\"processes\":{},\"tick_p50_us\":{},\"tick_p95_us\":{},\"path_first_us\":{},\"path_p95_us\":{},\"cpu_ms\":{},\"hidden_iterations\":{},\"hidden_wakes\":{},\"sys_tick_p95_us\":{},\"sys_thread_ms\":{},\"sys_thread_pct\":{:.3},\"sys_reads\":{},\"sys_hidden_reads\":{}}}",
             self.build,
             self.processes,
             self.tick_p50_us,
@@ -59,7 +68,12 @@ impl Report {
             self.path_p95_us,
             self.cpu_ms,
             self.hidden_iterations,
-            self.hidden_wakes
+            self.hidden_wakes,
+            self.sys_tick_p95_us,
+            self.sys_thread_ms,
+            self.sys_thread_pct,
+            self.sys_reads,
+            self.sys_hidden_reads
         )
     }
 }
@@ -74,6 +88,7 @@ mod live {
     use tasks::engine::frame::Frame;
     use tasks::engine::host::{default_samplers, FrameSink, SamplerHost};
     use tasks::engine::need::{Need, NeedSet};
+    use tasks::engine::sysinfo::{sys_reads_total, sys_thread_cpu_100ns};
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
@@ -134,6 +149,10 @@ mod live {
     }
 
     fn control(visible: bool) -> Control {
+        control_with(visible, NeedSet::EMPTY)
+    }
+
+    fn control_with(visible: bool, extra: NeedSet) -> Control {
         Control {
             visible,
             foreground: true,
@@ -141,7 +160,9 @@ mod live {
             display_off: false,
             refresh: Refresh::One,
             idle: false,
-            need: NeedSet::EMPTY.with(Need::Procs).with(Need::Windows).with(Need::Hung).with(Need::PerCore),
+            need: NeedSet(
+                NeedSet::EMPTY.with(Need::Procs).with(Need::Windows).with(Need::Hung).with(Need::PerCore).0 | extra.0,
+            ),
         }
     }
 
@@ -172,6 +193,7 @@ mod live {
         std::thread::sleep(Duration::from_secs(secs));
         let after = host.stats();
         host.stop();
+        let sys = run_sys(secs)?;
         ticks.sort_unstable();
         paths.sort_unstable();
         Ok(Report {
@@ -184,6 +206,57 @@ mod live {
             cpu_ms,
             hidden_iterations: after.iterations.saturating_sub(before.iterations),
             hidden_wakes: after.wakes.saturating_sub(before.wakes),
+            sys_tick_p95_us: sys.tick_p95_us,
+            sys_thread_ms: sys.thread_ms,
+            sys_thread_pct: sys.thread_pct,
+            sys_reads: sys.reads,
+            sys_hidden_reads: sys.hidden_reads,
+        })
+    }
+
+    struct SysRun {
+        tick_p95_us: u32,
+        thread_ms: u64,
+        thread_pct: f64,
+        reads: u64,
+        hidden_reads: u64,
+    }
+
+    /// The same host with the disk, adapter and processor needs on, then hidden.
+    fn run_sys(secs: u64) -> Result<SysRun, String> {
+        let extra = NeedSet::EMPTY.with(Need::Disks).with(Need::Nics).with(Need::CpuFacts);
+        let (tx, rx) = channel();
+        let host = SamplerHost::start(Box::new(Wake(Mutex::new(tx))), default_samplers(), control_with(true, extra))
+            .map_err(|e| format!("sampler: {e:?}"))?;
+        let mut frame = Frame::default();
+        let mut ticks: Vec<u32> = Vec::new();
+        let end = Instant::now() + Duration::from_secs(secs);
+        let mut started = None;
+        while Instant::now() < end {
+            if rx.recv_timeout(Duration::from_millis(250)).is_err() || !host.take(&mut frame) {
+                continue;
+            }
+            // The first frame starts the thread, so its start-up is inside the measured time.
+            started.get_or_insert((Instant::now(), sys_thread_cpu_100ns(), sys_reads_total()));
+            ticks.push(frame.tick_us);
+        }
+        let (t0, cpu0, reads0) = started.unwrap_or((Instant::now(), 0, 0));
+        let wall = t0.elapsed().as_secs_f64().max(0.001);
+        let thread_100ns = sys_thread_cpu_100ns().saturating_sub(cpu0);
+        let reads = sys_reads_total().saturating_sub(reads0);
+        host.set_control(control_with(false, extra));
+        std::thread::sleep(Duration::from_millis(500));
+        let hidden_from = sys_reads_total();
+        std::thread::sleep(Duration::from_secs(secs));
+        let hidden_reads = sys_reads_total().saturating_sub(hidden_from);
+        host.stop();
+        ticks.sort_unstable();
+        Ok(SysRun {
+            tick_p95_us: percentile(&ticks, 0.95),
+            thread_ms: thread_100ns / 10_000,
+            thread_pct: thread_100ns as f64 / 1e7 / wall * 100.0,
+            reads,
+            hidden_reads,
         })
     }
 }
@@ -250,12 +323,17 @@ mod tests {
             cpu_ms: 5,
             hidden_iterations: 0,
             hidden_wakes: 0,
+            sys_tick_p95_us: 6,
+            sys_thread_ms: 7,
+            sys_thread_pct: 0.4567,
+            sys_reads: 8,
+            sys_hidden_reads: 0,
         };
         let line = r.json();
         assert!(!line.contains('\n'));
         assert_eq!(
             line,
-            "{\"bench\":\"sampler\",\"build\":26300,\"processes\":300,\"tick_p50_us\":1,\"tick_p95_us\":2,\"path_first_us\":3,\"path_p95_us\":4,\"cpu_ms\":5,\"hidden_iterations\":0,\"hidden_wakes\":0}"
+            "{\"bench\":\"sampler\",\"build\":26300,\"processes\":300,\"tick_p50_us\":1,\"tick_p95_us\":2,\"path_first_us\":3,\"path_p95_us\":4,\"cpu_ms\":5,\"hidden_iterations\":0,\"hidden_wakes\":0,\"sys_tick_p95_us\":6,\"sys_thread_ms\":7,\"sys_thread_pct\":0.457,\"sys_reads\":8,\"sys_hidden_reads\":0}"
         );
     }
 }

@@ -14,7 +14,7 @@ use oled_ui::verbs::Verb;
 use oled_ui::widgets::VirtualTable;
 use oled_ui::{CommandId, EventCx, TimerId, UiLang};
 
-use super::commands::{CLOSE_OR_END, END_NOW, END_TREE, REOPEN};
+use super::commands::{CLOSE_ONLY, CLOSE_OR_END, END_NOW, END_ONLY, END_TREE, REOPEN};
 use super::grouped::HostEnv;
 use super::rows::{group_key, proc_key, Decor, RowAct, RowEntry, RowKind, TasksTable};
 use super::screen::{TasksScreen, TIMER_CLOSE_CHECK, TIMER_NOTES};
@@ -119,6 +119,8 @@ pub struct ActionState {
     menu: Option<Vec<RowKey>>,
     notes_armed: Option<u64>,
     close_armed: Option<u64>,
+    /// The processes this session put in efficiency mode, as far as the screen has been told (the Status column).
+    eco: std::collections::HashSet<ProcKey>,
 }
 
 impl ActionState {
@@ -127,6 +129,15 @@ impl ActionState {
     pub fn set_env(&mut self, e: HostEnv) {
         self.env = Some(e);
         self.fixture.get_or_insert_with(FixtureProber::default);
+    }
+
+    /// Marks `keys` as in efficiency mode (true) or not, for the Status column.
+    pub fn set_eco(&mut self, keys: &[ProcKey], on: bool) -> bool {
+        let mut changed = false;
+        for k in keys {
+            changed |= if on { self.eco.insert(*k) } else { self.eco.remove(k) };
+        }
+        changed
     }
 
     /// The keys a fixed environment's probe reports as limited (needs administrator).
@@ -157,6 +168,11 @@ impl ActionState {
     /// The context menu opened over these rows: a pick acts on them.
     pub(crate) fn set_menu(&mut self, keys: Vec<RowKey>) {
         self.menu = Some(keys);
+    }
+
+    /// The rows of the open menu, taken: the pick that follows acts on them.
+    pub(crate) fn take_menu(&mut self) -> Option<Vec<RowKey>> {
+        self.menu.take()
     }
 
     pub(crate) fn env(&self) -> HostEnv {
@@ -276,6 +292,15 @@ pub(crate) fn guard_of(st: &ActionState, v: &View, install_dir: Option<&std::pat
     access::guard(v.procs(), &v.frame().paths, env.own_pid, env.shell_pid, env.session, dock.as_deref())
 }
 
+/// Whether a row's process, or any member of its group, is in this session's efficiency mode.
+fn in_efficiency(st: &ActionState, r: &RowEntry) -> bool {
+    match r.kind {
+        RowKind::Proc(p) => st.eco.contains(&p),
+        RowKind::Group(_) => st.group(r.key).is_some_and(|(_, m)| m.iter().any(|k| st.eco.contains(k))),
+        _ => false,
+    }
+}
+
 /// The inline action of a row: Close or End on the top rows of Apps and Background in Grouped mode, unless the
 /// keys alone refuse every member (the shell, Tasks, its ancestors, the dock) or the row is another session's.
 fn inline_action(st: &ActionState, r: &RowEntry, v: &View, g: &KillGuard, lang: UiLang) -> Option<RowAction> {
@@ -348,9 +373,11 @@ pub fn decorate(v: &View, st: &mut ActionState, rows: &mut Vec<RowEntry>, now: u
     let guard = (v.mode() == ViewMode::Grouped).then(|| guard_of(st, v, v.install_dir()));
     let mut revived: Vec<RowKey> = Vec::new();
     for r in rows.iter_mut() {
+        let eco = !st.eco.is_empty() && in_efficiency(st, r);
         let Some(s) = st.states.get(&r.key) else {
-            if let Some(a) = guard.as_ref().and_then(|g| inline_action(st, r, v, g, lang)) {
-                v.set_act(r.key, RowAct { note: None, action: Some(a) });
+            let action = guard.as_ref().and_then(|g| inline_action(st, r, v, g, lang));
+            if eco || action.is_some() {
+                v.set_act(r.key, RowAct { eco, note: None, action });
             }
             continue;
         };
@@ -360,11 +387,12 @@ pub fn decorate(v: &View, st: &mut ActionState, rows: &mut Vec<RowEntry>, now: u
                     r.out.busy = true;
                     r.vals = s.entry.vals;
                     let key = if verb == ActVerb::Close { k::TASKS_ROW_CLOSING } else { k::TASKS_ROW_ENDING };
-                    RowAct { note: Some((t(lang, key), FgRole::Secondary)), action: None }
+                    RowAct { eco, note: Some((t(lang, key), FgRole::Secondary)), action: None }
                 }
-                None => RowAct::default(),
+                None => RowAct { eco, ..RowAct::default() },
             },
             Phase::StillOpen => RowAct {
+                eco,
                 note: Some((t(lang, k::TASKS_ROW_STILL_OPEN), FgRole::Attention)),
                 action: Some(RowAction { label: Verb::EndNow.label(lang), command: END_NOW }),
             },
@@ -378,14 +406,15 @@ pub fn decorate(v: &View, st: &mut ActionState, rows: &mut Vec<RowEntry>, now: u
                 ghost_look(r);
                 if *reopen {
                     RowAct {
+                        eco,
                         note: Some((t(lang, k::TASKS_ROW_ENDED_REOPEN), FgRole::Disabled)),
                         action: Some(RowAction { label: t(lang, k::TASKS_ROW_REOPEN), command: REOPEN }),
                     }
                 } else {
-                    RowAct { note: Some((t(lang, k::TASKS_ROW_ENDED), FgRole::Disabled)), action: None }
+                    RowAct { eco, note: Some((t(lang, k::TASKS_ROW_ENDED), FgRole::Disabled)), action: None }
                 }
             }
-            Phase::Note { text, fg, .. } => RowAct { note: Some((text.clone(), *fg)), action: None },
+            Phase::Note { text, fg, .. } => RowAct { eco, note: Some((text.clone(), *fg)), action: None },
         };
         if act != RowAct::default() {
             v.set_act(r.key, act);
@@ -399,6 +428,7 @@ pub fn decorate(v: &View, st: &mut ActionState, rows: &mut Vec<RowEntry>, now: u
 
 /// The rows we ended that left the list stay as ghosts, in their place, for the rest of their time.
 fn insert_ghosts(v: &View, st: &ActionState, rows: &mut Vec<RowEntry>, lang: UiLang) {
+    let eco = false;
     let mut ended: Vec<(&RowKey, &RowState)> =
         st.states.iter().filter(|(_, s)| matches!(s.phase, Phase::Ended { .. })).collect();
     if ended.is_empty() {
@@ -432,11 +462,12 @@ fn insert_ghosts(v: &View, st: &ActionState, rows: &mut Vec<RowEntry>, lang: UiL
         let reopen = matches!(s.phase, Phase::Ended { reopen: true, .. });
         let act = if reopen {
             RowAct {
+                eco,
                 note: Some((t(lang, k::TASKS_ROW_ENDED_REOPEN), FgRole::Disabled)),
                 action: Some(RowAction { label: t(lang, k::TASKS_ROW_REOPEN), command: REOPEN }),
             }
         } else {
-            RowAct { note: Some((t(lang, k::TASKS_ROW_ENDED), FgRole::Disabled)), action: None }
+            RowAct { eco, note: Some((t(lang, k::TASKS_ROW_ENDED), FgRole::Disabled)), action: None }
         };
         v.set_act(*key, act);
         rows.insert(at.min(rows.len()), g);
@@ -514,9 +545,12 @@ pub fn on_command(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId) {
     let now = cx.now_ms();
     let (keys, from_menu) = match s.p.actions.menu.take() {
         Some(keys) => (keys, true),
+        // The band's own buttons act on the selection alone, never on the focused row.
+        None if matches!(id, CLOSE_ONLY | END_ONLY) => (super::band::selection_keys(s), false),
         None => (selected_keys(&s.table), false),
     };
-    act(s, cx, id, &keys, from_menu, now);
+    // The band's buttons are as explicit as a menu pick: Part of Windows rows are not refused by the keyboard rule.
+    act(s, cx, id, &keys, from_menu || matches!(id, CLOSE_ONLY | END_ONLY), now);
 }
 
 /// The end of every event and data call (screen.rs): a menu that ended forgets its rows, the table's pending output
@@ -638,8 +672,8 @@ fn act(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId, keys: &[RowKey], fr
         let Some(verb) = row_verb(&s.p.actions, &s.v, &r).filter(|_| !busy) else { continue };
         let is_proc = matches!(r.kind, RowKind::Proc(_));
         let (av, tree) = match (id, verb) {
-            (CLOSE_OR_END, RowVerb::Close) => (ActVerb::Close, false),
-            (CLOSE_OR_END, _) => (ActVerb::End, !is_proc),
+            (CLOSE_OR_END | CLOSE_ONLY, RowVerb::Close) => (ActVerb::Close, false),
+            (CLOSE_OR_END | END_ONLY, _) => (ActVerb::End, !is_proc),
             (END_NOW, _) => (ActVerb::EndNow, !is_proc),
             (END_TREE, _) if is_proc => (ActVerb::EndTree, true),
             _ => continue,

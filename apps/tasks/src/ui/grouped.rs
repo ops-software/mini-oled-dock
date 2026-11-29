@@ -20,10 +20,9 @@ use super::screen::TasksScreen;
 use super::view::View;
 use crate::app::resolver::NameBook;
 use crate::app::state::{self, StateHandle};
-use crate::engine::frame::ServiceMap;
 use crate::model::classify::ImagePath;
 use crate::model::group::{group, totals, AppKey, AppWindow, Group, GroupInput, Grouping, IdentityId};
-use crate::model::view::{Section, ViewMode};
+use crate::model::view::{Page, Section, ViewMode};
 use crate::strings::{k, t};
 
 /// The most rows a collapsed section shows under its header ("hot rows escape").
@@ -157,7 +156,7 @@ fn image_of(v: &View, k: ProcKey) -> String {
 }
 
 /// The name of a group: the one the resolver gave its program, else the image name of its oldest process.
-fn group_head(v: &View, names: &NameBook, procs: &ProcTable, g: &Group) -> String {
+pub(super) fn group_head(v: &View, names: &NameBook, procs: &ProcTable, g: &Group) -> String {
     let first = g.members.first().copied();
     let exe_of = |k: ProcKey| procs.index_of(k).and_then(|i| v.info_rows().get(i)).and_then(|i| i.exe);
     let known = match g.key {
@@ -165,30 +164,17 @@ fn group_head(v: &View, names: &NameBook, procs: &ProcTable, g: &Group) -> Strin
             .name_of_identity(id, &v.interned(id.0))
             .or_else(|| first.and_then(exe_of).and_then(|e| names.name_of_exe(e))),
         AppKey::Exe(id) => names.name_of_exe(id),
-        AppKey::Image(_) | AppKey::Single(_) => None,
+        AppKey::Image(_) => first.and_then(exe_of).and_then(|e| names.name_of_exe(e)),
+        AppKey::Single(_) => None,
     };
     match (known, first) {
         (Some(n), _) => n.to_string(),
-        (None, Some(k)) => image_of(v, k),
+        (None, Some(k)) => list::stem(&image_of(v, k)).to_string(),
         (None, None) => String::new(),
     }
 }
 
-/// The label of a service host: "Service host: <first service by display name>" and "+n" for the others.
-fn service_host(v: &View, services: &ServiceMap, pid: u32) -> Option<Decor> {
-    let list = services.for_pid(pid);
-    let first = list.iter().min_by_key(|e| e.display.to_lowercase())?;
-    let lang = v.lang();
-    let head = oled_sys::i18n::subst(&t(lang, k::TASKS_ROW_SERVICE_HOST), &[("service", &first.display)]);
-    let tail = if list.len() > 1 {
-        format!(" {}", oled_sys::i18n::subst(&t(lang, k::TASKS_ROW_MORE), &[("n", &(list.len() - 1).to_string())]))
-    } else {
-        String::new()
-    };
-    Some(Decor { head, tail, hung: false })
-}
-
-fn is_service_host(v: &View, k: ProcKey) -> bool {
+pub(super) fn is_service_host(v: &View, k: ProcKey) -> bool {
     v.procs().find(k).is_some_and(|r| {
         let mut n = String::new();
         v.proc_name(r.key, &mut n);
@@ -236,6 +222,7 @@ pub fn build(v: &View, names: &NameBook, st: &mut GroupedState, rows: &mut Vec<R
         &mut st.grouping,
     );
 
+    let hung = list::hung_owners(v);
     let mut hot_escaped: Vec<(f32, RowEntry)> = Vec::new();
     for section in [Section::Apps, Section::Background, Section::Windows] {
         let all = &st.grouping.groups;
@@ -282,7 +269,13 @@ pub fn build(v: &View, names: &NameBook, st: &mut GroupedState, rows: &mut Vec<R
         let mut built: Vec<(RowEntry, Vec<RowEntry>, String)> = Vec::with_capacity(groups.len());
         for g in groups {
             let mut members: Vec<RowEntry> = Vec::new();
-            let parts = st_parts(&st.expanded, &mut st.toggles, st.query_open);
+            let parts = Parts {
+                expanded: &st.expanded,
+                all_open: st.query_open,
+                toggles: &mut st.toggles,
+                windows: &st.windows,
+                hung: &hung,
+            };
             let Some((top, name)) = group_row(v, names, parts, g, skey, &mut members) else {
                 continue;
             };
@@ -320,10 +313,10 @@ struct Parts<'a> {
     /// A search stands: every group is open.
     all_open: bool,
     toggles: &'a mut HashMap<RowKey, Toggle>,
-}
-
-fn st_parts<'a>(expanded: &'a HashSet<RowKey>, toggles: &'a mut HashMap<RowKey, Toggle>, all_open: bool) -> Parts<'a> {
-    Parts { expanded, all_open, toggles }
+    /// The windows of the apps, front first (the role of a member is read from them).
+    windows: &'a [AppWindow],
+    /// The processes that own a window that does not respond.
+    hung: &'a [ProcKey],
 }
 
 /// The row of one group (and, when it is open, its members in `members`). A group of one process of Part of Windows
@@ -342,12 +335,10 @@ fn group_row(
         let mut e = v.proc_entry(p);
         e.section = Some(g.section);
         e.parent = Some(parent);
-        if is_service_host(v, k) {
-            if let Some(d) = service_host(v, &v.frame().services, k.pid) {
-                v.set_decor(e.key, d);
-            }
-        }
-        let name = image_of(v, k).to_lowercase();
+        let index = procs.index_of(k)?;
+        let d = list::named_decor(v, names, index, p, parts.hung);
+        let name = d.head.to_lowercase();
+        v.set_decor(e.key, d);
         return Some((e, name));
     }
     let key = group_key(g.key);
@@ -375,14 +366,23 @@ fn group_row(
     }
     if open {
         let mut kids: Vec<(RowEntry, String)> = Vec::with_capacity(g.members.len());
-        for k in &g.members {
-            let Some(p) = procs.find(*k) else { continue };
+        // The member that owns the app's window (the first in front-to-back order) says so.
+        let main = parts.windows.iter().map(|w| w.owner).find(|o| g.members.contains(o));
+        let head = v.decor_head(key);
+        for pk in &g.members {
+            let Some(p) = procs.find(*pk) else { continue };
             let mut m = v.proc_entry(p);
             m.section = Some(g.section);
             m.parent = Some(key);
             m.depth = 1;
-            v.set_decor(m.key, Decor { head: String::new(), tail: format!("{}{}", list::SEP, k.pid), hung: false });
-            kids.push((m, image_of(v, *k).to_lowercase()));
+            let tail = if main == Some(*pk) {
+                format!("{}{}", list::ROLE_GAP, t(v.lang(), k::TASKS_ROW_ROLE_WINDOW))
+            } else {
+                String::new()
+            };
+            let sort_name = format!("{}{}", tail.trim(), image_of(v, *pk).to_lowercase());
+            v.set_decor(m.key, Decor { head: head.clone(), tail, hung: parts.hung.contains(pk) });
+            kids.push((m, sort_name));
         }
         sort_scope(v, &mut kids);
         members.extend(kids.into_iter().map(|(m, _)| m));
@@ -486,7 +486,8 @@ pub fn on_command(s: &mut TasksScreen, cx: &mut EventCx, id: CommandId) {
         VIEW_LIST => ViewMode::List,
         _ => return,
     };
-    if s.v.mode() == to {
+    // The Details page is one flat list: it has no view to choose.
+    if s.v.mode() == to || s.chrome.page() != Page::Processes {
         return;
     }
     let mut picked: Vec<RowKind> = Vec::new();

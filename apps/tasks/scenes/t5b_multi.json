@@ -457,7 +457,7 @@
   "windows": false
  },
  "input": [
-  "click 200,120",
+  "click 200,260",
   "key Shift+Down",
   "key Shift+Down"
  ]

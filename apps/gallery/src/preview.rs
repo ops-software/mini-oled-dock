@@ -8,7 +8,7 @@ use crate::pages;
 use oled_ui::geom::SizeL;
 use oled_ui::harness::{Harness, Image};
 use oled_ui::strings::{Lang, UiLang};
-use oled_ui::theme::{Corners, HcColors, Preset, SysOverlay, ThemeSpec, Tokens};
+use oled_ui::theme::{Corners, HcColors, Preset, Rgb, SysOverlay, ThemeSpec, Tokens};
 
 /// A cell's language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub enum CellTheme {
     Oled,
     Contrast,
     HighContrast,
+    /// The accent Ghiaccio (#6CB6FF) on the default look: the click-states board only.
+    Ghiaccio,
 }
 
 /// One image of a page: language, DPI and theme.
@@ -55,6 +57,7 @@ impl Cell {
             CellTheme::Oled => "",
             CellTheme::Contrast => "-contrast",
             CellTheme::HighContrast => "-hc",
+            CellTheme::Ghiaccio => "-ghiaccio",
         };
         format!("{lang}-{}{theme}", self.dpi)
     }
@@ -72,6 +75,10 @@ impl Cell {
             CellTheme::Contrast => {
                 spec.look.preset = Preset::Contrast;
                 spec.look.knobs.corners = Corners::Square;
+                Tokens::resolve(&spec, &SysOverlay::none())
+            }
+            CellTheme::Ghiaccio => {
+                spec.look.seed.accent = Some(Rgb(0x6C, 0xB6, 0xFF));
                 Tokens::resolve(&spec, &SysOverlay::none())
             }
             CellTheme::HighContrast => {
@@ -97,12 +104,20 @@ pub fn matrix() -> Vec<Cell> {
     v
 }
 
-/// The cells of one page: the glyphs page carries no text, so OLED English at the four DPIs is all it needs.
+/// The cells of one page: the glyphs page carries no text, so OLED English at the four DPIs is all it needs; the
+/// click-states board adds one cell with the accent Ghiaccio, to show what the accent tints and what it never does.
 pub fn cells_for(page: &str) -> Vec<Cell> {
-    if page == "glyphs" {
-        [96, 120, 144, 192].into_iter().map(|dpi| Cell { lang: CellLang::En, dpi, theme: CellTheme::Oled }).collect()
-    } else {
-        matrix()
+    match page {
+        "glyphs" => [96, 120, 144, 192]
+            .into_iter()
+            .map(|dpi| Cell { lang: CellLang::En, dpi, theme: CellTheme::Oled })
+            .collect(),
+        "click_states" => {
+            let mut v = matrix();
+            v.push(Cell { lang: CellLang::En, dpi: 144, theme: CellTheme::Ghiaccio });
+            v
+        }
+        _ => matrix(),
     }
 }
 
@@ -227,6 +242,20 @@ mod tests {
         assert!(names.contains(&"pseudo-144".to_string()) && names.contains(&"en-96-hc".to_string()));
         assert!(names.contains(&"en-144-contrast".to_string()));
         assert_eq!(cells_for("glyphs").len(), 4);
+    }
+
+    #[test]
+    fn the_board_has_an_accent_cell_and_no_other_page_does() {
+        let board = cells_for("click_states");
+        assert_eq!(board.len(), 13);
+        let accent: Vec<String> = board.iter().filter(|c| c.theme == CellTheme::Ghiaccio).map(Cell::name).collect();
+        assert_eq!(accent, ["en-144-ghiaccio"]);
+        assert!(cells_for("buttons").iter().all(|c| c.theme != CellTheme::Ghiaccio));
+        let c = Cell { lang: CellLang::En, dpi: 144, theme: CellTheme::Ghiaccio }.tokens();
+        assert_eq!(c.color.accent_ui, oled_ui::theme::Ink::solid(0x6C, 0xB6, 0xFF));
+        let plain = Cell { lang: CellLang::En, dpi: 144, theme: CellTheme::Oled }.tokens();
+        assert_eq!(plain.color.accent_ui, oled_ui::theme::Ink::white(255));
+        assert_eq!(c.color.fg_primary, plain.color.fg_primary, "the accent never moves a text ink");
     }
 
     #[test]

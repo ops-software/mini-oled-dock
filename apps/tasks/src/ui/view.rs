@@ -118,6 +118,8 @@ pub struct View {
     cost_fixture: Option<(f32, u64)>,
     /// The labels of the ended processes the list keeps as ghosts (order.rs sets them; the frame no longer knows them).
     ended: Vec<(ProcKey, String)>,
+    /// The page owns which columns show (the Details page's chooser): publish leaves the PID column alone.
+    fixed_columns: bool,
 }
 
 impl Default for View {
@@ -155,6 +157,7 @@ impl Default for View {
             cost: Cell::new(None),
             cost_fixture: None,
             ended: Vec::new(),
+            fixed_columns: false,
         }
     }
 }
@@ -232,6 +235,9 @@ impl View {
         let options = deps.options.get();
         if !std::mem::replace(&mut self.topmost_seen, true) {
             self.topmost_pending = options.always_on_top;
+            // The first rows are labelled in the window's language, not in the default one.
+            self.lang = deps.lang;
+            self.nf = deps.nf;
         }
         self.note_refresh(options.refresh);
         if self.state.is_none() {
@@ -331,6 +337,11 @@ impl View {
     /// The string behind an id of the interner.
     pub fn interned(&self, id: u32) -> String {
         self.names.borrow().get(id).to_string()
+    }
+
+    /// The head of the label written for a row this pass; empty when it has none.
+    pub fn decor_head(&self, key: RowKey) -> String {
+        self.decor.borrow().get(&key).map(|d| d.head.clone()).unwrap_or_default()
     }
 
     /// The label of a row that shows more than its image name (written by the build of the mode, every pass).
@@ -446,7 +457,7 @@ impl View {
         if let Some(v) = vals.cpu {
             vals.heat[0] = heat(MetricKind::Cpu, f64::from(v), prev(0), m);
         }
-        if let (Some(v), true) = (vals.mem, m.total_phys > 0) {
+        if let Some(v) = vals.mem {
             vals.heat[1] = heat(MetricKind::Memory, v as f64, prev(1), m);
         }
         if let Some(v) = vals.io {
@@ -470,10 +481,24 @@ impl View {
         }
     }
 
+    /// The name a process row shows: its label when the build wrote one, else its image name without the extension.
+    pub fn shown_name(&self, key: RowKey, pk: ProcKey) -> String {
+        if let Some(d) = self.decor.borrow().get(&key).filter(|d| !d.head.is_empty()) {
+            return d.head.clone();
+        }
+        let mut s = String::new();
+        self.proc_name(pk, &mut s);
+        super::list::stem(&s).to_string()
+    }
+
     /// The label of any row.
     fn name_of(&self, e: &RowEntry, out: &mut String) {
         match e.kind {
-            RowKind::Proc(k) | RowKind::Ghost(k) => self.proc_name(k, out),
+            RowKind::Proc(k) | RowKind::Ghost(k) => {
+                let mut s = String::new();
+                self.proc_name(k, &mut s);
+                out.push_str(super::list::stem(&s));
+            }
             RowKind::Section(s) => {
                 let key = match s {
                     Section::Apps => k::TASKS_SECTION_APPS,
@@ -512,7 +537,7 @@ impl View {
         // Only the rows on screen are signed (and so formatted); the rest are looked at when they scroll in.
         // The PID column is List mode's.
         let want_pid = self.mode == ViewMode::List;
-        if table.columns().iter().any(|c| c.id == COL_PID && c.visible != want_pid) {
+        if !self.fixed_columns && table.columns().iter().any(|c| c.id == COL_PID && c.visible != want_pid) {
             let mut cols = table.columns().to_vec();
             for c in cols.iter_mut().filter(|c| c.id == COL_PID) {
                 c.visible = want_pid;
@@ -522,6 +547,7 @@ impl View {
         let window = table.visible_rows();
         let model = table.model_mut();
         model.configure(self.lang, self.nf);
+        model.set_flat(self.mode == ViewMode::List);
         let mut labels = std::mem::take(self.decor.get_mut());
         model.set_decor(&mut labels);
         labels.clear();
@@ -548,6 +574,11 @@ impl View {
 
     pub fn mode(&self) -> ViewMode {
         self.mode
+    }
+
+    /// The columns that show are the page's own choice (publish no longer shows the PID column by the view).
+    pub fn set_fixed_columns(&mut self, on: bool) {
+        self.fixed_columns = on;
     }
 
     pub fn set_mode(&mut self, m: ViewMode) {
@@ -647,7 +678,7 @@ mod tests {
 
     #[test]
     fn heat_exit_hysteresis() {
-        // S2 starts at 50 % of one core: 3.125 % of the whole processor on 16 logical CPUs.
+        // S3 starts at 15 % of the whole processor, whatever the machine.
         let mut v = view();
         let key = RowKey(7);
         let cpu = |v: &View, pct: f32| {
@@ -655,17 +686,20 @@ mod tests {
             v.fill_heat(key, &mut vals);
             vals.heat[0]
         };
-        assert_eq!(cpu(&v, 3.125), HeatStep::S2);
-        v.heat.insert((key.0, 0), HeatStep::S2);
-        assert_eq!(cpu(&v, 3.125 * 0.85), HeatStep::S2, "85 % of the threshold: still S2");
-        assert_eq!(cpu(&v, 3.125 * 0.75), HeatStep::S1, "75 %: down to S1");
-        assert_eq!(cpu(&view(), 3.125 * 0.85), HeatStep::S1, "a cell that was not at S2 does not get it from 85 %");
+        assert_eq!(cpu(&v, 15.0), HeatStep::S3);
+        v.heat.insert((key.0, 0), HeatStep::S3);
+        assert_eq!(cpu(&v, 15.0 * 0.85), HeatStep::S3, "85 % of the threshold: still S3");
+        assert_eq!(cpu(&v, 15.0 * 0.75), HeatStep::S2, "75 %: down to S2");
+        assert_eq!(cpu(&view(), 15.0 * 0.85), HeatStep::S2, "a cell that was not at S3 does not get it from 85 %");
     }
 
     #[test]
-    fn a_machine_without_memory_figures_has_no_memory_heat() {
+    fn memory_heat_does_not_depend_on_the_machine() {
         let v = View::default();
-        let mut vals = RowVals { mem: Some(30 << 30), ..RowVals::default() };
+        let mut vals = RowVals { mem: Some(3 << 30), ..RowVals::default() };
+        v.fill_heat(RowKey(1), &mut vals);
+        assert_eq!(vals.heat[1], HeatStep::S4);
+        vals.mem = Some(100 << 20);
         v.fill_heat(RowKey(1), &mut vals);
         assert_eq!(vals.heat[1], HeatStep::S0);
     }

@@ -17,3 +17,41 @@ Toolbar
   Button "More" [focusable]
 TextInput "Path" [focusable] "C:\\Data\\Reports"
   Button "Clear"
+Toolbar "Folder commands"
+  Button "New" [focusable, expandable]
+  Button "Cut" [focusable]
+  Button "Copy" [focusable]
+  Button "Paste" [disabled]
+  Button "Rename" [focusable]
+  Button "Delete" [focusable]
+  Button "Sort" [focusable, expandable, expanded]
+  Button "View" [focusable, expandable]
+  Button "Filter" [focusable, expandable]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable, checked]
+Toolbar "Folder commands"
+  Button "New" [focusable, expandable]
+  Button "Cut" [focusable]
+  Button "Copy" [focusable]
+  Button "Paste" [disabled]
+  Button "Rename" [focusable]
+  Button "Delete" [focusable]
+  Button "Sort" [focusable, expandable]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable, checked]
+Toolbar "Folder commands"
+  Button "New" [focusable, expandable]
+  Button "Cut" [focusable]
+  Button "Copy" [focusable]
+  Button "Paste" [disabled]
+  Button "More" [focusable, expandable, expanded]
+  Button "Details" [focusable, checked]
+Toolbar "Process commands"
+  Button "Close Ember" [focusable]
+  Button "End" [focusable]
+  Button "Efficiency" [focusable]
+  Button "Priority: normal" [focusable, expandable]
+  Button "Open path" [focusable]
+  Button "Properties" [focusable]
+  Button "More" [focusable, expandable]
+Toolbar "Process commands"

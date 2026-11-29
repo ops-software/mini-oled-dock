@@ -2,6 +2,7 @@
 //! file and returns None ("not ready") until its task fills it. `gallery --bench` runs them at budget x 1.0 (x 1.5 when
 //! CI is set); tests/bench.rs and tests/bench_field.rs run the same bodies.
 
+pub mod chart;
 pub mod field;
 pub mod raster;
 pub mod table;
@@ -15,13 +16,14 @@ pub struct Bench {
     pub run: fn() -> Option<f64>,
 }
 
-static BENCHES: [Bench; 6] = [
+static BENCHES: [Bench; 7] = [
     Bench { name: "raster_4k_settings_like", budget: "frame.raster_4k", run: raster::raster_4k_settings_like },
     Bench { name: "table_hover", budget: "frame.table_hover", run: table::table_hover },
     Bench { name: "table_text_40x4", budget: "frame.table_text_40x4", run: table::table_text_40x4 },
     Bench { name: "scroll_strip", budget: "frame.scroll_strip", run: table::scroll_strip },
     Bench { name: "table_4k_full", budget: "frame.table_4k_full", run: table::table_4k_full },
     Bench { name: "field_key", budget: "frame.field_key", run: field::field_key },
+    Bench { name: "charts_4k", budget: "frame.raster_4k", run: chart::charts_4k },
 ];
 
 /// Every bench.
@@ -189,7 +191,15 @@ mod tests {
         let names: Vec<&str> = all().iter().map(|b| b.name).collect();
         assert_eq!(
             names,
-            ["raster_4k_settings_like", "table_hover", "table_text_40x4", "scroll_strip", "table_4k_full", "field_key"]
+            [
+                "raster_4k_settings_like",
+                "table_hover",
+                "table_text_40x4",
+                "scroll_strip",
+                "table_4k_full",
+                "field_key",
+                "charts_4k"
+            ]
         );
         assert!(all().iter().all(|b| b.budget.starts_with("frame.")));
         assert!(by_name("field_key").is_some() && by_name("nope").is_none());

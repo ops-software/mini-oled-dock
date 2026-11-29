@@ -1,5 +1,6 @@
 pub mod classify;
 pub mod group;
+pub mod history;
 pub mod order;
 pub mod rates;
 pub mod tree;

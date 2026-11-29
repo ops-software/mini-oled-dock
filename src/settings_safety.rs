@@ -699,6 +699,7 @@ mod tests {
         let ctx = Ctx {
             screens: &[],
             picker_open: false,
+            accent: Default::default(),
             chooser_open: false,
             tray: &[],
             import: start_import::Status::Idle,

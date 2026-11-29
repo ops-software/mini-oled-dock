@@ -1,3 +1,60 @@
+Label "Rest"
+Label "Hover"
+Label "Pressed"
+Label "On / open"
+Label "Focus"
+Label "Disabled"
+Label "Primary"
+Button "Open" [focusable]
+Button "Open" [focusable]
+Button "Open" [focusable]
+Button "Open" [focusable]
+Button "Open" [disabled]
+Label "Dialog"
+Button "Cancel" [focusable]
+Button "Cancel" [focusable]
+Button "Cancel" [focusable]
+Button "Cancel" [focusable]
+Button "Cancel" [disabled]
+Label "Plate"
+Button "Run" [focusable]
+Button "Run" [focusable]
+Button "Run" [focusable]
+Button "Run" [focusable]
+Button "Run" [disabled]
+Label "Plate menu"
+Button "New" [focusable, expandable]
+Button "New" [focusable, expandable]
+Button "New" [focusable, expandable]
+Button "New" [focusable, expandable]
+Button "New" [focusable, expandable]
+Button "New" [disabled, expandable]
+Label "Command"
+Button "Copy" [focusable]
+Button "Copy" [focusable]
+Button "Copy" [focusable]
+Button "Copy" [focusable]
+Button "Copy" [disabled]
+Label "Menu"
+Button "Sort" [focusable, expandable]
+Button "Sort" [focusable, expandable]
+Button "Sort" [focusable, expandable]
+Button "Sort" [focusable, expandable]
+Button "Sort" [focusable, expandable]
+Button "Sort" [disabled, expandable]
+Label "Destructive"
+Button "Delete" [focusable]
+Button "Delete" [focusable]
+Button "Delete" [focusable]
+Button "Delete" [focusable]
+Button "Delete" [disabled]
+Label "Toggle"
+Button "Details" [focusable]
+Button "Details" [focusable]
+Button "Details" [focusable]
+Button "Details" [focusable, checked]
+Button "Details" [focusable]
+Button "Details" [disabled]
 Label "Secondary"
 Button "Rest" [focusable]
 Button "Disabled" [disabled]
@@ -13,6 +70,11 @@ Button "Pin" [focusable]
 Button "Search" [focusable]
 Button "More" [focusable]
 Button "Settings" [disabled]
+Label "Text link"
+Link "Show the row" [focusable]
+Link "Show the row" [focusable]
+Link "Show the row" [focusable]
+Link "Show the row" [focusable]
 Label "Text"
 Label "Primary text"
 Label "Hot text"

@@ -4,6 +4,7 @@ pub mod glyphs;
 pub mod image;
 pub mod panel;
 pub mod pixel;
+pub mod polyline;
 pub mod scale;
 pub mod wic;
 

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::header::{self, HeaderCell};
-use super::paint::fg_ink;
+use super::paint::{fg_ink, paint_plate, paint_select_bar, PlateState};
 use super::table_state::TableState;
 use super::text_field::{FieldKind, FieldOut, TextField};
 use crate::cx::{Anchor, EventCx, LayoutCx, PaintCx};
@@ -15,7 +15,7 @@ use crate::geom::{PointP, RectP, Scale};
 use crate::glyph::Glyph;
 use crate::model::{
     Align, Badge, CellKind, CellOut, ColId, Column, FgRole, HeatStep, ListModel, RowKey, RowMotion, RowOut, ScrollTo,
-    Selection, SelectionLook, SelectionMode, TableModel, TableOut, TableStyle, TreeInfo,
+    Selection, SelectionLook, SelectionMode, TableLook, TableModel, TableOut, TableStyle, TreeInfo, SECTION_SCAN_MAX,
 };
 use crate::node::{Actions, Cursor, Focusable, Node, NodeFlags, NodeId, NodeValue, Role, Text, WidgetId};
 use crate::screen::Widget;
@@ -26,8 +26,12 @@ use crate::theme::{Ink, TypeRole};
 const TIMER_SCROLL: u8 = 1;
 /// The rename error line's timer (TimerId::kit slot).
 const TIMER_RENAME_ERR: u8 = 2;
+/// The hover hint's timer (TimerId::kit slot): it repaints the table when the pointer has rested long enough.
+const TIMER_HINT: u8 = 3;
 /// One animation frame.
 const FRAME_MS: u32 = 16;
+/// A row's inline action node (the keyboard-current row's) has this slot plus the row.
+const ACTION_SLOT: u32 = 0x2000_0000;
 /// How long a refused character's error line stays, ms.
 const RENAME_ERR_MS: u32 = 3000;
 /// A slow second click on a selected name starts a rename between these two delays after the first, ms.
@@ -65,6 +69,8 @@ enum Part {
     Row(usize),
     Header(usize),
     Handle(usize),
+    /// The inline action of a row.
+    Action(usize),
 }
 
 /// A virtual table over a model.
@@ -102,6 +108,12 @@ pub struct VirtualTable<M: TableModel> {
     last_click: Option<(RowKey, u64)>,
     /// The row height set by set_row_height, logical px; None = the token.
     row_h_logical: Option<i32>,
+    /// The model generation and length the section rows were found for.
+    sections_key: Option<(u64, usize)>,
+    /// The hue squares of the header (A look), by column.
+    legends: Vec<(ColId, Ink)>,
+    /// The file-list details of the A look (set_names_lead).
+    names_lead: bool,
 }
 
 impl<M: TableModel> VirtualTable<M> {
@@ -138,7 +150,61 @@ impl<M: TableModel> VirtualTable<M> {
             refusal: None,
             last_click: None,
             row_h_logical: None,
+            sections_key: None,
+            legends: Vec::new(),
+            names_lead: false,
         }
+    }
+
+    /// The file-list details of the A look: the first column's header label starts where the names do, the other cells
+    /// of a selected row go from Ink 2 to Ink 1, and a link or cloud badge follows the name as a line glyph in Ink 3
+    /// (never over the icon). Off by default.
+    pub fn set_names_lead(&mut self, on: bool) {
+        self.names_lead = on;
+    }
+
+    /// The columns that have a hue square before their header label (the A look of the header).
+    pub fn set_legends(&mut self, legends: Vec<(ColId, Ink)>) {
+        self.legends = legends;
+    }
+
+    /// Finds the section rows (a style with section_extra only), when the model has changed since the last time.
+    fn refresh_sections(&mut self, scale: Scale) {
+        let extra = if self.style.section_extra > 0 { scale.px(self.style.section_extra) } else { 0 };
+        self.state.section_extra = extra;
+        if extra == 0 {
+            self.state.sections.clear();
+            self.sections_key = None;
+            return;
+        }
+        let key = (self.model.generation(), self.model.len());
+        if self.sections_key == Some(key) {
+            return;
+        }
+        self.sections_key = Some(key);
+        let len = key.1;
+        let mut rows: Vec<usize> = match self.model.section_rows() {
+            Some(r) => r.iter().copied().filter(|&r| r < len).collect(),
+            None if len <= SECTION_SCAN_MAX => {
+                let mut o = RowOut::default();
+                (0..len)
+                    .filter(|&r| {
+                        o = RowOut::default();
+                        self.model.row(r, &mut o);
+                        o.section
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        rows.sort_unstable();
+        rows.dedup();
+        self.state.sections = rows;
+    }
+
+    /// True for the A look of the rows.
+    fn a_rows(&self) -> bool {
+        self.style.row_look == TableLook::A
     }
 
     pub fn model(&self) -> &M {
@@ -187,6 +253,7 @@ impl<M: TableModel> VirtualTable<M> {
         let new_row = self.state.focused.and_then(|k| self.model.row_of(k));
         if let (true, Some(old), Some(new)) = (keep_anchor, self.last_focus_row, new_row) {
             let old_y = self.state.row_y(old);
+            self.refresh_sections(self.scale);
             self.state.keep_anchor(old_y, new, len);
         } else {
             self.state.clamp_offset(len);
@@ -340,6 +407,7 @@ impl<M: TableModel> VirtualTable<M> {
             s => match header::slot_col(s) {
                 Some(Ok(c)) => Part::Header(c),
                 Some(Err(c)) => Part::Handle(c),
+                None if s >= ACTION_SLOT => Part::Action((s - ACTION_SLOT) as usize),
                 None => Part::Row(s as usize - 1),
             },
         }
@@ -349,8 +417,18 @@ impl<M: TableModel> VirtualTable<M> {
     fn plate(&self, row: usize) -> RectP {
         let inset = self.inset_px;
         let y = self.viewport.t as i64 + self.state.row_y(row);
-        let t = y.clamp(-1_000_000_000, 1_000_000_000) as i32;
+        // A section row's slot starts with the space above its target; the plate is the target.
+        let above = self.state.height_of(row) - self.state.row_h;
+        let t = (y + i64::from(above)).clamp(-1_000_000_000, 1_000_000_000) as i32;
         RectP { l: self.rect.l + inset, t, r: self.rect.r - inset, b: t + self.state.row_h }
+    }
+
+    fn is_section(&self, row: usize) -> bool {
+        self.state.sections.binary_search(&row).is_ok()
+    }
+
+    fn action_id(&self, row: usize) -> NodeId {
+        NodeId::new(self.id, ACTION_SLOT + row as u32)
     }
 
     /// Marks the table dirty after a change that moves nodes or pixels.
@@ -369,34 +447,78 @@ impl<M: TableModel> VirtualTable<M> {
         self.cells.iter().find(|c| c.col == col).map(|c| c.rect)
     }
 
+    /// How far each level of a tree is indented, logical px: 20 in the A look.
+    fn indent_step(&self) -> i32 {
+        if self.a_rows() {
+            20
+        } else {
+            16
+        }
+    }
+
     /// The chevron's 16 px box of a tree row.
     fn chevron_box(&self, plate: RectP, depth: u16) -> RectP {
         let s = self.scale;
-        let x = self.rect.l + s.px(self.style.row_inset + 4) + s.px(16) * i32::from(depth);
+        let x = self.rect.l + s.px(self.style.row_inset + 4) + s.px(self.indent_step()) * i32::from(depth);
         RectP::wh(x, plate.t + (plate.h() - s.px(16)) / 2, s.px(16), s.px(16))
     }
 
-    /// The hover action's rect in the note slot of the first column.
-    fn action_rect(&self, plate: RectP, label_w: i32) -> Option<RectP> {
+    /// The width of the hover action: its label (and glyph in the A look) and the padding.
+    fn action_w(&self, label_w: i32, glyph: bool) -> i32 {
+        let s = self.scale;
+        if self.a_rows() {
+            s.px(8) + if glyph { s.px(16) + s.px(6) } else { 0 } + label_w + s.px(10)
+        } else {
+            label_w + s.px(16)
+        }
+    }
+
+    /// The hover action's rect in the note slot of the first column; `w` is action_w.
+    fn action_rect(&self, plate: RectP, w: i32) -> Option<RectP> {
         let cell = self.cell_rect(self.first_col()?)?;
         let s = self.scale;
-        let (h, w) = (s.px(22), label_w + s.px(16));
+        let h = s.px(if self.a_rows() { 24 } else { 22 });
         Some(RectP::wh(cell.r - s.px(12) - w, plate.t + (plate.h() - h) / 2, w, h))
+    }
+
+    /// The x of the icon (or of where it will be) in a row of the first column.
+    fn icon_left(&self, tree: Option<TreeInfo>) -> i32 {
+        let s = self.scale;
+        let indent = tree.map_or(0, |t| s.px(self.indent_step()) * i32::from(t.depth));
+        if self.a_rows() {
+            // 12 from the plate's edge; a tree row has its chevron (16 at 4) before it.
+            let at = if tree.is_some() { s.px(24) } else { s.px(12) };
+            self.rect.l + self.inset_px + at + indent
+        } else {
+            self.rect.l + s.px(self.style.icon_x) + indent
+        }
+    }
+
+    /// The x where the first column's name text starts: after the icon (and its gap), or where the icon column
+    /// would be when the style reserves it.
+    fn text_left(&self, icon_l: i32, has_icon: bool, tree: bool, cell_l: i32) -> i32 {
+        let s = self.scale;
+        if self.a_rows() {
+            if has_icon || self.style.icon_reserved {
+                icon_l + s.px(16) + s.px(12)
+            } else if tree {
+                icon_l
+            } else {
+                cell_l + s.px(12)
+            }
+        } else if has_icon {
+            icon_l + s.px(16) + s.px(8)
+        } else if tree {
+            icon_l
+        } else {
+            cell_l + s.px(12)
+        }
     }
 
     /// The x where the first column's name text starts in `row` (paint_cell's `l` for the first column).
     fn name_left(&self, row: usize, cell: RectP, out: &CellOut) -> i32 {
-        let s = self.scale;
         let tree = self.model.tree(row);
-        let indent = tree.map_or(0, |t| s.px(16) * i32::from(t.depth));
-        let icon_l = self.rect.l + s.px(self.style.icon_x) + indent;
-        if out.icon.is_some() {
-            icon_l + s.px(16) + s.px(8)
-        } else if tree.is_some() {
-            icon_l
-        } else {
-            cell.l + s.px(12)
-        }
+        self.text_left(self.icon_left(tree), out.icon.is_some(), tree.is_some(), cell.l)
     }
 
     /// Where the rename field goes: its text starts exactly where the cell's text does (the field's own text inset is
@@ -498,7 +620,51 @@ impl<M: TableModel> VirtualTable<M> {
             let selected = sel[i];
             let mut row_out = RowOut::default();
             self.model.row(row, &mut row_out);
-            if selected && (!merged || motion != RowMotion::NONE) {
+            if self.a_rows() {
+                let shown = selected && !row_out.section;
+                let t = cx.hover_t(self.row_id(row));
+                let win = cx.window_active();
+                let state = if pressed {
+                    PlateState::Pressed
+                } else if shown && hot {
+                    PlateState::SelectedHover
+                } else if shown && !win {
+                    PlateState::SelectedInactive
+                } else if shown {
+                    PlateState::Selected
+                } else if hot || t > 0.0 {
+                    PlateState::Hover(t)
+                } else {
+                    PlateState::Rest
+                };
+                if op == 255 {
+                    paint_plate(cx, plate, radius, state);
+                    if shown {
+                        paint_select_bar(cx, plate, win);
+                    }
+                } else {
+                    // A moving row fades every ink: the same plate and bar, faded.
+                    let (fill, rim) = match state {
+                        PlateState::Hover(t) => (Some(c.fill_hover.faded(t)), Some(c.rim_hover.faded(t))),
+                        PlateState::Pressed => (Some(c.fill_press), None),
+                        PlateState::Selected => (Some(c.fill_row_selected), None),
+                        PlateState::SelectedHover => (Some(c.fill_row_selected_hot), None),
+                        PlateState::SelectedInactive => (Some(c.fill_row_selected_inactive), None),
+                        _ => (None, None),
+                    };
+                    if let Some(f) = fill {
+                        cx.fill(plate, radius, fade(f));
+                    }
+                    if let Some(rim) = rim {
+                        cx.stroke(plate, radius, cx.px(1).max(1), fade(rim));
+                    }
+                    if shown {
+                        let ink = if win { c.nav_bar } else { Ink { rgb: c.fg_primary.rgb, a: 128 } };
+                        let (w, h) = (cx.px(3), cx.px(16));
+                        cx.fill(RectP::wh(plate.l, plate.t + (plate.h() - h) / 2, w, h), cx.px(2), fade(ink));
+                    }
+                }
+            } else if selected && (!merged || motion != RowMotion::NONE) {
                 match self.style.selection {
                     SelectionLook::Bar => {
                         let ink = if hot {
@@ -541,11 +707,14 @@ impl<M: TableModel> VirtualTable<M> {
                 cx.fill(RectP { l: plate.l, t: plate.t + m, r: plate.l + w, b: plate.b - m }, 0, fade(c.rim_focus));
             }
             let plate_text_hot = match self.style.selection {
+                _ if self.a_rows() => false,
                 SelectionLook::Plate => selected,
                 SelectionLook::Bar => selected || hot,
             };
             // The secondary cells and the extension go hot on a selected plate (not on a hovered bar row).
-            let sec_hot = selected && self.style.selection == SelectionLook::Plate;
+            let sec_hot = selected && self.style.selection == SelectionLook::Plate && !self.a_rows();
+            // A file list's selected row: its other cells in Ink 1.
+            let lead_sel = selected && self.names_lead && self.a_rows() && !row_out.section;
             // Under high contrast a selected, hovered or pressed row is the highlight colour and its text the highlight
             // text (a section row has no plate).
             let flat_hot = hc && (selected || ((hot || pressed) && !row_out.section));
@@ -555,7 +724,7 @@ impl<M: TableModel> VirtualTable<M> {
                 }
                 out.clear();
                 self.model.cell(row, self.columns[cell.col].id, out);
-                let looks = [plate_text_hot, sec_hot, flat_hot];
+                let looks = [plate_text_hot, sec_hot, flat_hot, lead_sel];
                 self.paint_cell(cx, row, cell, plate, out, &row_out, looks, hot, hc, &c, op);
             }
             if cx.focused(self.row_id(row)) {
@@ -578,7 +747,7 @@ impl<M: TableModel> VirtualTable<M> {
         plate: RectP,
         out: &CellOut,
         row_out: &RowOut,
-        [plate_text_hot, sec_hot, flat_hot]: [bool; 3],
+        [plate_text_hot, sec_hot, flat_hot, lead_sel]: [bool; 4],
         hot: bool,
         hc: bool,
         c: &crate::theme::ColorTokens,
@@ -586,14 +755,27 @@ impl<M: TableModel> VirtualTable<M> {
     ) {
         let s = cx.scale();
         let fade = |i: Ink| if op == 255 { i } else { i.faded(f32::from(op) / 255.0) };
-        let fg = if row_out.section {
+        let a = self.a_rows();
+        let is_first = self.first_col() == Some(cell.col);
+        // The A look: a section's name is BodyStrong Ink 1 and its totals Caption Ink 3; a cut or hidden row is the
+        // same inks at half alpha.
+        let sec_a = a && row_out.section;
+        let fg = if sec_a {
+            if is_first {
+                FgRole::Primary
+            } else {
+                FgRole::Tertiary
+            }
+        } else if row_out.section {
             FgRole::Secondary
         } else if row_out.ghost {
             FgRole::Disabled
-        } else if out.cut {
+        } else if out.cut && !a {
             FgRole::Tertiary
         } else if plate_text_hot && out.fg == FgRole::Primary {
             FgRole::Hot
+        } else if lead_sel && out.fg == FgRole::Secondary {
+            FgRole::Primary
         } else {
             out.fg
         };
@@ -608,14 +790,53 @@ impl<M: TableModel> VirtualTable<M> {
             c.fg_hot
         } else if sec_hot {
             c.fg_secondary_hot
+        } else if lead_sel {
+            c.fg_primary
         } else {
             c.fg_secondary
         };
-        let (ink, unit_ink) = (fade(ink), fade(unit_ink));
-        let mut role = if row_out.section { TypeRole::Section } else { out.role };
-        let heat = out.heat.map(|HeatStep(n)| n.clamp(1, 4));
+        let dim = |i: Ink| if a && (out.cut || out.dim_icon) { i.faded(0.5) } else { i };
+        let (ink, unit_ink) = (fade(dim(ink)), fade(dim(unit_ink)));
+        let (mut ink, mut unit_ink) = (ink, unit_ink);
+        let mut role = if sec_a {
+            if is_first {
+                TypeRole::BodyStrong
+            } else {
+                TypeRole::Caption
+            }
+        } else if row_out.section {
+            TypeRole::Section
+        } else {
+            out.role
+        };
+        let heat = out.heat.map(|HeatStep(n)| n.clamp(if out.heat_hue.is_some() { 0 } else { 1 }, 4));
         let col_rect = RectP { l: cell.rect.l, t: plate.t, r: cell.rect.r, b: plate.b };
-        if let Some(n) = heat {
+        if let (Some(n), Some(hue)) = (heat, out.heat_hue) {
+            // The hue heat: steps 0 and 1 are only the figure's ink, 2 to 4 a plate in the column's hue.
+            if n >= 2 && hc {
+                let w = s.px(2);
+                let bar = RectP { l: col_rect.l, t: col_rect.t + 1, r: col_rect.l + w, b: col_rect.b - 1 };
+                cx.fill(bar, 0, fade(c.rim_focus));
+            } else if let Some(p) = cx.tokens().heat_plate(hue, n) {
+                let r = cx.px(cx.tokens().radius.xs);
+                cx.fill(col_rect.inset(s.px(2), s.px(1)), r, fade(p));
+            }
+            if !flat_hot {
+                let fig = match n {
+                    0 => c.fg_tertiary,
+                    1 => c.fg_secondary,
+                    2 | 3 => c.fg_primary,
+                    // Under high contrast there is no plate, so the window text colour keeps the figure readable.
+                    _ if hc => c.fg_primary,
+                    _ => Ink::white(255),
+                };
+                ink = fade(fig);
+                unit_ink = ink;
+            }
+            if n >= 3 {
+                role = TypeRole::BodyStrong;
+            }
+        } else if let Some(n) = heat {
             if hc {
                 let w = s.px(2);
                 let bar = RectP { l: col_rect.l, t: col_rect.t + 1, r: col_rect.l + w, b: col_rect.b - 1 };
@@ -630,32 +851,47 @@ impl<M: TableModel> VirtualTable<M> {
         let pad = s.px(12);
         let (mut l, mut r) = (cell.rect.l + pad, cell.rect.r - pad);
         let line_rect = |l: i32, r: i32| RectP { l, t: plate.t, r, b: plate.b };
-        let is_first = self.first_col() == Some(cell.col);
         let mut name_badge = None;
         if is_first {
             let tree: Option<TreeInfo> = self.model.tree(row);
-            let indent = tree.map_or(0, |t| s.px(16) * i32::from(t.depth));
             if let Some(t) = tree.filter(|t| t.expandable) {
-                let g = if t.expanded { Glyph::ChevronDown } else { Glyph::ChevronRight };
                 let b = self.chevron_box(plate, t.depth);
-                let gl = RectP::wh(b.l + s.px(2), b.t + s.px(2), s.px(12), s.px(12));
-                cx.glyph(gl, g, fade(c.fg_secondary));
+                if a {
+                    let g = if t.expanded { Glyph::LineChevronDown } else { Glyph::LineChevronRight };
+                    cx.glyph(b, g, fade(c.fg_tertiary));
+                } else {
+                    let g = if t.expanded { Glyph::LineChevronDown } else { Glyph::LineChevronRight };
+                    let gl = RectP::wh(b.l + s.px(2), b.t + s.px(2), s.px(12), s.px(12));
+                    cx.glyph(gl, g, fade(c.fg_secondary));
+                }
             }
-            let icon_l = self.rect.l + s.px(self.style.icon_x) + indent;
+            let icon_l = self.icon_left(tree);
             let size = s.px(16);
             if let Some(ic) = out.icon {
                 if let Some(bmp) = self.model.icon(ic, size) {
                     let at = PointP { x: icon_l, y: plate.t + (plate.h() - size) / 2 };
                     let icon_op = if out.cut || out.dim_icon { 128 } else { 255 };
                     cx.image(bmp, at, size, (icon_op * u32::from(op) + 127) / 255);
-                    if out.badge == Some(Badge::Link) {
+                    if out.badge == Some(Badge::Link) && !(a && self.names_lead) {
                         let b = s.px(8);
                         cx.glyph(RectP::wh(icon_l, at.y + size - b, b, b), Glyph::Link, fade(c.fg_primary));
                     }
                 }
-                l = icon_l + size + s.px(8);
-            } else if tree.is_some() {
-                l = icon_l;
+            }
+            l = if sec_a {
+                // A section has no icon: its name follows the chevron.
+                self.chevron_box(plate, tree.map_or(0, |t| t.depth)).r + s.px(4)
+            } else {
+                self.text_left(icon_l, out.icon.is_some(), tree.is_some(), cell.rect.l)
+            };
+            // The A look keeps the error mark and the note clear of the action when it is shown.
+            let current_early = a && (cx.focused(self.row_id(row)) || cx.focused(self.action_id(row)));
+            if let (true, Some(act)) = (a && (hot || current_early), out.action.as_ref()) {
+                let font = cx.res.text.font(TypeRole::Caption, None, s, cx.tokens().text_scale);
+                let w = cx.res.text.width(&act.label, font);
+                if let Some(rect) = self.action_rect(plate, self.action_w(w, out.action_glyph.is_some())) {
+                    r = rect.l - s.px(8);
+                }
             }
             // The note slot, from the right: the error or lock mark, then the hover action or the note.
             let mark = |cx: &mut PaintCx, g: Glyph, ink: Ink, r: &mut i32| {
@@ -668,26 +904,69 @@ impl<M: TableModel> VirtualTable<M> {
             } else if let Some(b) = out.badge.filter(|b| matches!(b, Badge::Shield | Badge::Lock)) {
                 mark(cx, if b == Badge::Shield { Glyph::Shield } else { Glyph::Lock }, fade(c.fg_secondary), &mut r);
             }
-            let action = out.action.as_ref().filter(|_| hot);
-            if let Some(a) = action {
+            // The A look shows the action on the keyboard-current row too (the action's own node holds the focus then).
+            let current = a && (cx.focused(self.row_id(row)) || cx.focused(self.action_id(row)));
+            let action = out.action.as_ref().filter(|_| hot || current);
+            if let Some(act) = action {
                 let font = cx.res.text.font(TypeRole::Caption, None, s, cx.tokens().text_scale);
-                let w = cx.res.text.width(&a.label, font);
-                if let Some(rect) = self.action_rect(plate, w) {
+                let w = cx.res.text.width(&act.label, font);
+                let glyph = out.action_glyph.filter(|_| a);
+                if let Some(rect) = self.action_rect(plate, self.action_w(w, glyph.is_some())) {
                     let over = cx.disp.state.last_pointer.is_some_and(|p| rect.contains(p));
-                    let (plate_ink, text_ink) =
-                        if over { (c.fill_control_hot, c.fg_hot) } else { (c.fill_control, c.fg_secondary) };
-                    let (plate_ink, text_ink) = (fade(plate_ink), fade(text_ink));
-                    cx.fill(rect, cx.px(cx.tokens().radius.s), plate_ink);
-                    cx.text_in(
-                        &a.label,
-                        TypeRole::Caption,
-                        RectP { l: rect.l + s.px(8), ..rect },
-                        Align::Start,
-                        Trim::None,
-                        text_ink,
-                    );
-                    r = rect.l - s.px(8);
+                    if a {
+                        let down = over && cx.pressed(self.row_id(row));
+                        let (fill, rim) = if down {
+                            (c.fill_inline_press, None)
+                        } else if over {
+                            (c.fill_inline_hot, Some(c.rim_inline_hot))
+                        } else {
+                            (c.fill_inline, Some(c.rim_inline))
+                        };
+                        let rad = cx.px(cx.tokens().radius.xs);
+                        cx.fill(rect, rad, fade(fill));
+                        if let Some(rim) = rim {
+                            cx.stroke(rect, rad, cx.px(1).max(1), fade(rim));
+                        }
+                        let mut x = rect.l + s.px(8);
+                        if let Some(g) = glyph {
+                            cx.glyph(
+                                RectP::wh(x, rect.t + (rect.h() - s.px(16)) / 2, s.px(16), s.px(16)),
+                                g,
+                                fade(c.fg_primary),
+                            );
+                            x += s.px(16) + s.px(6);
+                        }
+                        cx.text_in(
+                            &act.label,
+                            TypeRole::Caption,
+                            RectP { l: x, ..rect },
+                            Align::Start,
+                            Trim::None,
+                            fade(c.fg_primary),
+                        );
+                        if cx.focused(self.action_id(row)) {
+                            cx.focus_ring(rect, rad, true);
+                        }
+                    } else {
+                        let (plate_ink, text_ink) =
+                            if over { (c.fill_control_hot, c.fg_hot) } else { (c.fill_control, c.fg_secondary) };
+                        let (plate_ink, text_ink) = (fade(plate_ink), fade(text_ink));
+                        cx.fill(rect, cx.px(cx.tokens().radius.s), plate_ink);
+                        cx.text_in(
+                            &act.label,
+                            TypeRole::Caption,
+                            RectP { l: rect.l + s.px(8), ..rect },
+                            Align::Start,
+                            Trim::None,
+                            text_ink,
+                        );
+                    }
+                    if !a {
+                        r = rect.l - s.px(8);
+                    }
                 }
+            } else if sec_a {
+                // The section's count follows its name (below).
             } else if let Some((note, nfg)) = &out.note {
                 let nink = fade(fg_ink(*nfg, cx.tokens()));
                 let font = cx.res.text.font(TypeRole::Caption, None, s, cx.tokens().text_scale);
@@ -695,7 +974,10 @@ impl<M: TableModel> VirtualTable<M> {
                 cx.text_in(note, TypeRole::Caption, line_rect(r - w, r), Align::End, Trim::End, nink);
                 r -= w + s.px(8);
             }
-            name_badge = out.badge.filter(|b| matches!(b, Badge::CloudOnline | Badge::CloudLocal | Badge::CloudPinned));
+            let lead = a && self.names_lead;
+            name_badge = out.badge.filter(|b| {
+                matches!(b, Badge::CloudOnline | Badge::CloudLocal | Badge::CloudPinned) || (lead && *b == Badge::Link)
+            });
         }
         if r <= l {
             return;
@@ -719,22 +1001,79 @@ impl<M: TableModel> VirtualTable<M> {
                 }
                 let align = if out.align != Align::Start { out.align } else { self.columns[cell.col].align };
                 let size = s.px(12);
+                if let Some(dot) = out.lead_dot {
+                    let d = s.px(7);
+                    cx.fill(RectP::wh(l, plate.t + (plate.h() - d) / 2, d, d), d / 2, fade(fg_ink(dot, cx.tokens())));
+                    l += d + s.px(6);
+                }
                 // The cloud badge has its own room at the end of the name: the text trims to leave it.
                 let text_r = if name_badge.is_some() { (r - size - s.px(4)).max(l) } else { r };
                 let rect = line_rect(l, text_r);
                 let w = self.draw_run(cx, out, role, ink, rect, align, !flat_hot, sec_hot, op);
+                if let (true, true, Some((count, _))) = (sec_a, is_first, &out.note) {
+                    // A section's count: Caption Ink 3, 8 after the name.
+                    let x = l + w + s.px(8);
+                    cx.text_in(count, TypeRole::Caption, line_rect(x, r), Align::Start, Trim::End, fade(c.fg_tertiary));
+                }
+                if let (true, true, true) = (a && !sec_a, is_first, w > 0) {
+                    // A cloud badge sits right after the name: the hint follows it.
+                    let after = l + w + if name_badge.is_some() { s.px(4) + s.px(12) } else { 0 };
+                    self.paint_hint(cx, row, plate, after, r, hot, op);
+                }
                 if let (Some(b), true) = (name_badge, w > 0) {
                     let x = (l + w + s.px(4)).min(r - size);
+                    let lead = a && self.names_lead;
                     let ink = match b {
+                        _ if lead => c.fg_tertiary,
                         Badge::CloudPinned => c.fg_primary,
                         Badge::CloudLocal => c.fg_tertiary,
                         _ => c.fg_secondary,
                     };
-                    let ink = fade(ink);
-                    cx.glyph(RectP::wh(x, plate.t + (plate.h() - size) / 2, size, size), Glyph::Cloud, ink);
+                    let glyph = match b {
+                        Badge::Link => Glyph::LineLinkBadge,
+                        _ if lead => Glyph::LineCloud,
+                        _ => Glyph::Cloud,
+                    };
+                    let ink = fade(dim(ink));
+                    cx.glyph(RectP::wh(x, plate.t + (plate.h() - size) / 2, size, size), glyph, ink);
                 }
             }
         }
+    }
+
+    /// The hover hint of `row`: Caption Ink 3, 16 after the name (which ends at `name_r`), once the pointer has
+    /// rested on the row for HOVER_DELAY, and only when it fits before `limit`.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_hint(&self, cx: &mut PaintCx, row: usize, plate: RectP, name_r: i32, limit: i32, hot: bool, op: u8) {
+        if !hot || !self.hint_due(row, cx.now_ms()) {
+            return;
+        }
+        let Some(hint) = self.model.hover_hint(row) else { return };
+        let s = cx.scale();
+        let font = cx.res.text.font(TypeRole::Caption, None, s, cx.tokens().text_scale);
+        let w = cx.res.text.width(&hint, font);
+        let x = name_r + s.px(16);
+        if x + w > limit {
+            return;
+        }
+        let ink = cx.tokens().color.fg_tertiary;
+        let ink = if op == 255 { ink } else { ink.faded(f32::from(op) / 255.0) };
+        cx.text_in(
+            &hint,
+            TypeRole::Caption,
+            RectP { l: x, t: plate.t, r: x + w, b: plate.b },
+            Align::Start,
+            Trim::None,
+            ink,
+        );
+    }
+
+    /// True when the pointer has been on `row` for HOVER_DELAY.
+    fn hint_due(&self, row: usize, now: u64) -> bool {
+        row < self.model.len()
+            && self.action_seen.is_some_and(|(k, t)| {
+                k == self.model.key(row) && now.saturating_sub(t) >= u64::from(crate::tokens::HOVER_DELAY)
+            })
     }
 
     /// One text run of a cell: its spans in their inks when it fits, else trimmed in one ink. Returns the width drawn.
@@ -814,6 +1153,8 @@ impl<M: TableModel> VirtualTable<M> {
                 } else {
                     fg_ink(fg, cx.tokens())
                 };
+                // A cut or hidden row of the A look is at half alpha, its extension too.
+                let raw = if self.a_rows() && (out.cut || out.dim_icon) { raw.faded(0.5) } else { raw };
                 if op == 255 {
                     raw
                 } else {
@@ -835,8 +1176,16 @@ impl<M: TableModel> Widget for VirtualTable<M> {
         let s = cx.scale();
         let (row_h, head_h, hit) = {
             let t = cx.tokens();
-            let head = if self.style.header { cx.px(t.size.header_h) } else { 0 };
-            (cx.px(self.row_h_logical.unwrap_or(t.size.row_table)).max(1), head, cx.px(t.size.col_resize_hit))
+            let a = self.style.header_look == TableLook::A;
+            let head = if !self.style.header {
+                0
+            } else if a {
+                cx.px(32)
+            } else {
+                cx.px(t.size.header_h)
+            };
+            let rows = if self.style.row_look == TableLook::A { 32 } else { t.size.row_table };
+            (cx.px(self.row_h_logical.unwrap_or(rows)).max(1), head, cx.px(t.size.col_resize_hit))
         };
         self.scale = s;
         self.inset_px = cx.px(self.style.row_inset);
@@ -846,6 +1195,7 @@ impl<M: TableModel> Widget for VirtualTable<M> {
         self.state.row_h = row_h;
         self.state.viewport_h = self.viewport.h().max(0);
         self.state.layout_widths(&self.columns, s.logical(rect.w()));
+        self.refresh_sections(s);
         let widths: Vec<i32> = self.state.widths.iter().map(|w| if *w > 0 { cx.px(*w) } else { 0 }).collect();
         self.cells = header::cells(&widths, RectP { b: self.header.b.max(rect.t + 1), ..self.header }, hit);
         let len = self.model.len();
@@ -914,15 +1264,35 @@ impl<M: TableModel> Widget for VirtualTable<M> {
             }
             let focus = if self.state.focused == Some(key) { Focusable::Tab } else { Focusable::Roving };
             let label: Text = Cow::Owned(self.model.label(row).into_owned());
-            cx.push(
-                Node::new(self.row_id(row), Role::Row, self.plate(row).intersect(self.viewport))
-                    .parent(self.table_id())
-                    .flags(flags)
-                    .focus(focus)
-                    .label(label)
-                    .value(NodeValue::Position { index: row as u32 + 1, count: len as u32 })
-                    .actions(actions),
-            );
+            let mut node = Node::new(self.row_id(row), Role::Row, self.plate(row).intersect(self.viewport))
+                .parent(self.table_id())
+                .flags(flags)
+                .focus(focus)
+                .label(label)
+                .value(NodeValue::Position { index: row as u32 + 1, count: len as u32 })
+                .actions(actions);
+            if let Some(tip) = self.model.row_tip(row) {
+                node = node.description(tip);
+            }
+            cx.push(node);
+        }
+        // The keyboard-current row's inline action is a node of its own, right after the row: Tab reaches it.
+        if let (true, Some(row)) = (self.a_rows(), focus_row.filter(|r| self.visible.contains(r))) {
+            let mut tmp = CellOut::default();
+            if let Some(act) = self.action_of(row, &mut tmp) {
+                let ts = cx.tokens().text_scale;
+                let font = cx.text().font(TypeRole::Caption, None, self.scale, ts);
+                let w = cx.text().width(&act.label, font);
+                if let Some(rect) = self.action_rect(self.plate(row), self.action_w(w, tmp.action_glyph.is_some())) {
+                    cx.push(
+                        Node::new(self.action_id(row), Role::Button, rect.intersect(self.viewport))
+                            .parent(self.table_id())
+                            .focus(Focusable::Tab)
+                            .label(act.label.clone())
+                            .actions(Actions::CLICK | Actions::FOCUS),
+                    );
+                }
+            }
         }
         // The rename field goes over its cell, after the rows (it is hit first); a row scrolled out hides it.
         let place = self
@@ -942,9 +1312,22 @@ impl<M: TableModel> Widget for VirtualTable<M> {
         if self.style.header {
             let focus_col = self.header_index();
             let header = self.header;
+            // A file list's first label starts where the names do (a row without a tree).
+            let first_label =
+                (self.names_lead && self.a_rows()).then(|| self.text_left(self.icon_left(None), true, false, header.l));
             if cx.visible(header) {
                 cx.with_clip(header, &mut |cx| {
-                    header::paint(cx, self.id, &self.cells, &self.columns, header, focus_col);
+                    header::paint(
+                        cx,
+                        self.id,
+                        &self.cells,
+                        &self.columns,
+                        header,
+                        focus_col,
+                        self.style.header_look,
+                        &self.legends,
+                        first_label,
+                    );
                 });
             }
         }
@@ -964,6 +1347,10 @@ impl<M: TableModel> Widget for VirtualTable<M> {
         }
         match ev {
             Event::Timer(t) if *t == TimerId::kit(self.id, TIMER_SCROLL) => return self.scroll_step(cx),
+            Event::Timer(t) if *t == TimerId::kit(self.id, TIMER_HINT) => {
+                cx.damage(self.viewport);
+                return None;
+            }
             Event::Command(id) if id.is_kit() && ((id.0 >> 16) & 0x7FFF) == (self.id.0 & 0x7FFF) => {
                 return self.header_command(cx, (id.0 & 0xFFFF) as u16);
             }
@@ -976,12 +1363,16 @@ impl<M: TableModel> Widget for VirtualTable<M> {
                 if let Some(key) = (row < self.model.len()).then(|| self.model.key(row)) {
                     if self.action_seen.map(|a| a.0) != Some(key) {
                         self.action_seen = Some((key, cx.now_ms()));
+                        if self.a_rows() && self.model.hover_hint(row).is_some() {
+                            cx.set_timer(TimerId::kit(self.id, TIMER_HINT), crate::tokens::HOVER_DELAY);
+                        }
                     }
                 }
                 None
             }
             (Event::PointerLeave, _) => {
                 self.action_seen = None;
+                cx.cancel_timer(TimerId::kit(self.id, TIMER_HINT));
                 None
             }
             (Event::PointerDown { pos, button: MouseButton::Left, .. }, Part::Handle(col)) => {
@@ -1244,6 +1635,14 @@ impl<M: TableModel> VirtualTable<M> {
                 }
                 None
             }
+            Part::Action(row) => {
+                if button != MouseButton::Left || row >= self.model.len() {
+                    return None;
+                }
+                let mut tmp = CellOut::default();
+                let act = self.action_of(row, &mut tmp)?;
+                Some(TableOut::RowAction(self.model.key(row), act.command))
+            }
             Part::Table => {
                 let fx = self.state.on_click(None, mods, clicks, button, &self.model, &mut self.selection);
                 self.apply(cx, fx, Some(pos), None)
@@ -1271,11 +1670,21 @@ impl<M: TableModel> VirtualTable<M> {
                         if let Some(a) = self.action_of(row, &mut tmp) {
                             let font = cx.text().font(TypeRole::Caption, None, self.scale, ts);
                             let w = cx.text().width(&a.label, font);
+                            let w = self.action_w(w, tmp.action_glyph.is_some());
                             if self.action_rect(plate, w).is_some_and(|r| r.contains(pos)) {
                                 return Some(TableOut::RowAction(key, a.command));
                             }
                         }
                     }
+                }
+                if self.a_rows() && button == MouseButton::Left && self.is_section(row) {
+                    // A section row is never selected: its click folds or unfolds it.
+                    self.state.focused = Some(key);
+                    return self
+                        .model
+                        .tree(row)
+                        .filter(|t| t.expandable)
+                        .map(|t| TableOut::ExpandRequested(key, !t.expanded));
                 }
                 let was_only = self.selection.single() == Some(key);
                 let mut fx = self.state.on_click(Some(row), mods, clicks, button, &self.model, &mut self.selection);
@@ -1335,6 +1744,18 @@ impl<M: TableModel> VirtualTable<M> {
         }
         if matches!(part, Part::Handle(_)) {
             return None;
+        }
+        if let Part::Action(row) = part {
+            if matches!(key, Key::ENTER | Key::SPACE) && !mods.ctrl() && !mods.alt() {
+                cx.consume();
+                let mut tmp = CellOut::default();
+                let act = self.action_of(row, &mut tmp)?;
+                return Some(TableOut::RowAction(self.model.key(row), act.command));
+            }
+            // Any other key is the row's: the focus goes back to it first (Tab goes on, or the action would trap it).
+            if row < self.model.len() && key != Key::TAB {
+                cx.set_focus(self.row_id(row));
+            }
         }
         let handled = match key {
             Key::UP | Key::DOWN | Key::PAGE_UP | Key::PAGE_DOWN | Key::HOME | Key::END => !mods.alt() && !mods.win(),
@@ -1476,7 +1897,7 @@ impl<M: TableModel> VirtualTable<M> {
             }
             WheelDelta::Lines(lines) => {
                 let base = self.scroll.map_or(self.state.offset, |a| a.to);
-                let max = (len as i64 * i64::from(self.state.row_h) - i64::from(self.state.viewport_h)).max(0);
+                let max = self.state.max_offset(len);
                 let to = (base - (lines * self.state.row_h as f32).round() as i64).clamp(0, max);
                 if to == base {
                     return; // already at the end: nothing to animate, no timer
@@ -1807,12 +2228,12 @@ mod tests {
         h.key("Tab").key("Tab");
         let img = h.render();
         // The run covers rows 1-3: y 56..140 at x 4.. (the plate inset). Inside, the boundary between rows 1 and 2.
-        assert_eq!(px(&img, 6, 83), 48, "no gap between the rows");
-        assert_eq!(px(&img, 4, 83), 48, "no rounding at the inner boundary");
-        assert_eq!(px(&img, 4, 84), 48);
+        assert_eq!(px(&img, 6, 83), 34, "no gap between the rows");
+        assert_eq!(px(&img, 4, 83), 34, "no rounding at the inner boundary");
+        assert_eq!(px(&img, 4, 84), 34);
         assert!(px(&img, 4, 56) < 12, "the run's top left corner is rounded");
         assert!(px(&img, 4, 139) < 12, "the run's bottom left corner is rounded");
-        assert_eq!(px(&img, 6, 70), 48, "the plate is FILL_ROW_SELECTED");
+        assert_eq!(px(&img, 6, 70), 34, "the plate is FILL_ROW_SELECTED");
     }
 
     #[test]
@@ -1823,9 +2244,9 @@ mod tests {
                 .with_focused(RowKey(1)));
         h.key("Tab").key("Tab");
         // Row 2 is selected too and holds no focus ring.
-        assert_eq!(px(&h.render(), 6, 98), 48);
+        assert_eq!(px(&h.render(), 6, 98), 34);
         h.set_active(false);
-        assert_eq!(px(&h.render(), 6, 98), 28, "inactive: 28");
+        assert_eq!(px(&h.render(), 6, 98), 22, "inactive: 22");
     }
 
     #[test]
@@ -1847,10 +2268,10 @@ mod tests {
         assert_eq!(px(&img, 10, 46), 233);
         assert_eq!(px(&img, 10, 49), 28, "below the bar");
         assert_eq!(px(&img, 12, 42), 28, "right of the bar");
-        // Inactive: FILL_HOVER 20 and no bar.
+        // Inactive: FILL_HOVER 26 and no bar.
         h.set_active(false);
         let img = h.render();
-        assert_eq!((px(&img, 30, 36), px(&img, 10, 42)), (20, 20));
+        assert_eq!((px(&img, 30, 36), px(&img, 10, 42)), (26, 26));
     }
 
     #[test]
@@ -2283,15 +2704,15 @@ mod tests {
         h.hover(row_pt(2));
         let img = h.render();
         // Row 1 holds the focus ring at its left edge: probe at the right edge of the plates.
-        assert_eq!(px(&img, 392, 98), 56, "the hovered row");
-        assert_eq!(px(&img, 392, 70), 48, "the row above stays at the run's fill");
-        assert_eq!(px(&img, 392, 126), 48, "and the row below");
-        assert_eq!(px(&img, 395, 84), 56, "square where the hovered row meets the run");
+        assert_eq!(px(&img, 392, 98), 44, "the hovered row");
+        assert_eq!(px(&img, 392, 70), 34, "the row above stays at the run's fill");
+        assert_eq!(px(&img, 392, 126), 34, "and the row below");
+        assert_eq!(px(&img, 395, 84), 44, "square where the hovered row meets the run");
         // An unfocused table: hot still wins over inactive.
         h.set_active(false);
         let img = h.render();
-        assert_eq!(px(&img, 392, 98), 56);
-        assert_eq!(px(&img, 392, 70), 28);
+        assert_eq!(px(&img, 392, 98), 44);
+        assert_eq!(px(&img, 392, 70), 22);
     }
     #[test]
     fn hover_and_pressed_fills() {
@@ -2301,13 +2722,30 @@ mod tests {
         let mut h = mk();
         h.hover(PointL { x: 150, y: 42 });
         let img = h.render();
-        assert_eq!(px(&img, 385, 36), 20, "FILL_HOVER");
-        assert!(px(&img, 385, 28) > 20, "the hover rim (RIM_HOVER 18) on top of the fill at the plate edge");
+        assert_eq!(px(&img, 385, 36), 26, "FILL_HOVER");
+        assert!(px(&img, 385, 28) > 26, "the hover rim (RIM_HOVER 46) on top of the fill at the plate edge");
         assert_eq!(px(&img, 385, 100), 0, "a row that is not hot has no plate");
         let mut h = mk();
         h.hover(PointL { x: 150, y: 42 });
         h.input(crate::dispatch::Input::Down(PointP { x: 150, y: 42 }, MouseButton::Left, 1, Mods::NONE));
-        assert_eq!(px(&h.render(), 385, 36), 36, "FILL_PRESS while the button is down");
+        assert_eq!(px(&h.render(), 385, 36), 42, "FILL_PRESS while the button is down");
+    }
+
+    #[test]
+    fn a_look_pressed_row_and_header_cell_are_the_press_plate() {
+        let mk = || {
+            of(VirtualTable::new(WidgetId(1), T::new(20), cols(false), SelectionMode::Multi, TableStyle::FILES_LIST))
+        };
+        let mut h = mk();
+        h.hover(PointL { x: 150, y: 48 });
+        h.input(crate::dispatch::Input::Down(PointP { x: 150, y: 48 }, MouseButton::Left, 1, Mods::NONE));
+        let img = h.render();
+        assert_eq!(px(&img, 385, 34), 42, "the press fill, no rim");
+        assert_eq!(px(&img, 200, 32), 42, "no rim on a pressed row");
+        let mut h = mk();
+        h.hover(PointL { x: 150, y: 16 });
+        h.input(crate::dispatch::Input::Down(PointP { x: 150, y: 16 }, MouseButton::Left, 1, Mods::NONE));
+        assert_eq!(px(&h.render(), 150, 16), 42, "a pressed header cell");
     }
 
     #[test]
@@ -2564,12 +3002,13 @@ mod tests {
         let y = 28 + 3 * 28 + 4;
         let (a, b) = (px(&full, 390, y), px(&half, 390, y));
         assert!(a > 0 && (i64::from(b) - (i64::from(a) * 128 + 127) / 255).abs() <= 1, "plate {a} -> {b}");
-        // Text (name cell) and heat (CPU cell): the ink over the plate halves, within 3 %.
+        // Text (name cell) and heat (CPU cell): the ink over the plate halves, within 6 % (the opaque focus ring lets the
+        // plate show through once it is half faded).
         for (x0, x1) in [(30u32, 190u32), (300, 398)] {
             let (rows0, rows1) = (28 + 3 * 28, 28 + 4 * 28);
             let (sf, sh) = (ink_sum(&full, x0, x1, rows0, rows1), ink_sum(&half, x0, x1, rows0, rows1));
             let want = sf * 128 / 255;
-            assert!(sh.abs_diff(want) * 100 <= want * 3, "cells {x0}..{x1}: {sf} -> {sh}, want about {want}");
+            assert!(sh.abs_diff(want) * 100 <= want * 6, "cells {x0}..{x1}: {sf} -> {sh}, want about {want}");
         }
         // Rows that do not move are untouched.
         assert_eq!(ink_sum(&full, 0, 400, 28, 28 + 3 * 28), ink_sum(&half, 0, 400, 28, 28 + 3 * 28));
@@ -2679,10 +3118,10 @@ mod tests {
         assert_eq!(px(&img, 30, 140), 0, "run: below its end");
         assert_eq!((px(&img, 12, 56), px(&img, 12, 57), px(&img, 12, 139)), (15, 28, 15), "run: rounded ends");
         // The ring on row 3 (y 84..112) is drawn over the run, and the row inside it keeps the run's fill.
-        assert_eq!((px(&img, 30, 85), px(&img, 30, 86), px(&img, 30, 95)), (170, 170, 28), "ring: top edge");
-        assert_eq!((px(&img, 9, 98), px(&img, 10, 98)), (170, 247), "ring: left edge");
+        assert_eq!((px(&img, 30, 85), px(&img, 30, 86), px(&img, 30, 95)), (255, 255, 28), "ring: top edge");
+        assert_eq!((px(&img, 9, 98), px(&img, 10, 98)), (255, 255), "ring: left edge");
         // The hovered row 6 is its own plate at the hover fill.
-        assert_eq!((px(&img, 30, 167), px(&img, 30, 180)), (0, 20), "hovered row");
+        assert_eq!((px(&img, 30, 167), px(&img, 30, 180)), (0, 26), "hovered row");
         // The icon of row 5 is dimmed to half; a lit icon is not.
         assert_eq!(px(&img, 40, 154), 128, "dimmed icon");
         assert_eq!((px(&img, 40, 70), px(&img, 40, 126), px(&img, 40, 182)), (255, 255, 255), "lit icons");

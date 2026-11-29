@@ -14,6 +14,7 @@ use files_engine::ops::checks::check_item;
 use files_engine::ops::consts::{CANCEL_IN_OP, CHUNK_ITEMS};
 use files_engine::ops::flags::op_flags;
 use files_engine::ops::journal::{Pre, StagedItems};
+use files_engine::ops::places::Places;
 use files_engine::ops::preflight::{preflight, skip_present};
 use files_engine::ops::runner::{run, OpJob, RunCtx, RunEnd, Work};
 use files_engine::ops::sink::attrs;
@@ -383,7 +384,7 @@ fn refuses_root() {
     for root in ["C:\\", "\\\\srv\\share"] {
         let p = WidePath::parse(root).unwrap();
         for kind in [OpKind::Recycle, OpKind::DeletePermanent, OpKind::Move, OpKind::Rename] {
-            assert_eq!(check_item(&p, kind, None), Err(Refusal::Root), "{root} {kind:?}");
+            assert_eq!(check_item(&p, kind, None, &Places::default()), Err(Refusal::Root), "{root} {kind:?}");
         }
     }
 }

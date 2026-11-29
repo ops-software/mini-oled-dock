@@ -31,8 +31,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// The tab row the harness gives a system-caption window (TAB_ROW_H), above the toolbar.
-const CHROME_H: i32 = 36;
+/// The tab row the harness gives a system-caption window (TAB_ROW_H), above the address row and the command bar.
+const CHROME_H: i32 = 38;
 
 fn wp(s: &str) -> WidePath {
     WidePath::parse(s).unwrap()
@@ -278,7 +278,7 @@ fn sort_click_sorts_with_folders_first() {
     let mut w = folder_window();
     assert_eq!(w.labels(), ["invoices", "projects", "notes.txt", "photos-raw.zip", "report-final-v2.pdf"]);
     // The Size header sits near the right end of the header row, under the toolbar.
-    w.h.click(PointL { x: 770, y: CHROME_H + 44 + 16 });
+    w.h.click(PointL { x: 770, y: CHROME_H + 88 + 16 });
     w.h.render();
     let t = w.fs().tabs().active();
     assert_eq!(t.sort.0, files_engine::model::ColKind::Size);
@@ -288,7 +288,7 @@ fn sort_click_sorts_with_folders_first() {
     let l = w.labels();
     assert_eq!(l[2..], ["photos-raw.zip", "report-final-v2.pdf", "notes.txt"]);
     assert!(l[..2].contains(&"invoices".to_string()) && l[..2].contains(&"projects".to_string()), "{l:?}");
-    w.h.click(PointL { x: 770, y: CHROME_H + 44 + 16 });
+    w.h.click(PointL { x: 770, y: CHROME_H + 88 + 16 });
     w.h.render();
     assert_eq!(w.labels()[2..], ["notes.txt", "report-final-v2.pdf", "photos-raw.zip"], "the second click reverses it");
 }
@@ -304,7 +304,7 @@ fn big_sort_runs_off_thread() {
         (10_000..10_020).map(|r| m.label(r).to_string()).collect()
     };
     let before = sample(&w);
-    w.h.click(PointL { x: 770, y: CHROME_H + 44 + 16 });
+    w.h.click(PointL { x: 770, y: CHROME_H + 88 + 16 });
     assert_eq!(w.f.bg.queued(), 1, "the sort is a background job");
     assert_eq!(sample(&w), before, "the old order stays until Sorted");
     w.pump();
@@ -470,7 +470,7 @@ fn downloads_default_sort_is_not_carried_to_other_folders() {
     w.pump();
     assert_eq!(w.fs().tabs().active().sort, (ColKind::Name, SortDir::Asc), "another folder sorts by name again");
     // A sort the user picked stays with the tab.
-    w.h.click(PointL { x: 770, y: CHROME_H + 44 + 16 });
+    w.h.click(PointL { x: 770, y: CHROME_H + 88 + 16 });
     w.f.enumr.queue(&wp(r"C:\mod-made-up\dl"), fakes::listing(&reports()));
     w.do_op(Op::Go(Location::Fs(wp(r"C:\mod-made-up\dl"))));
     w.pump();
@@ -525,8 +525,8 @@ fn regions_cycle_with_f6() {
         w.h.key("Tab");
     }
     assert!(!in_table(&w), "the focus left the list");
-    // With the sidebar showing, F6 goes to it first, then to the list.
-    for _ in 0..2 {
+    // With the sidebar showing, F6 visits the address row, the command bar, the sidebar and the list.
+    for _ in 0..5 {
         if !in_table(&w) {
             w.h.key("F6");
         }
@@ -612,7 +612,7 @@ fn state_denied_has_its_two_buttons_and_back_goes_back() {
     let mut w = window_over(f, r"C:\mod-made-up\reports");
     w.h.key("Home").key("Enter");
     w.pump();
-    assert!(has_label(&w, "You don't have permission to open this folder."), "{}", dump(&w));
+    assert!(has_label(&w, "You don't have access to this folder"), "{}", dump(&w));
     assert!(has_button(&w, "Open in File Explorer") && has_button(&w, "Back"), "{}", dump(&w));
     w.h.assert_named();
     // Open in File Explorer hands the folder to the shell host (F2.1).
@@ -635,14 +635,14 @@ fn state_denied_has_its_two_buttons_and_back_goes_back() {
 #[test]
 fn state_offline_retry_navigates_again() {
     let mut w = window_failing(EnumError::Offline { waited_ms: 4_000 });
-    assert!(has_label(&w, r"C:\mod-made-up\locked isn't reachable"), "{}", dump(&w));
-    assert!(has_button(&w, "Retry (F5)") && has_button(&w, "Open in File Explorer"), "{}", dump(&w));
+    assert!(has_label(&w, "The drive isn't reachable"), "{}", dump(&w));
+    assert!(has_button(&w, "Retry") && !has_button(&w, "Open in File Explorer"), "{}", dump(&w));
     w.h.assert_named();
     w.f.enumr.queue(&wp(r"C:\mod-made-up\locked"), fakes::listing(&reports()));
     press(&mut w, states::ID_FIRST);
     w.pump();
     assert_eq!(rows(&w), 5, "Retry listed the folder again");
-    assert!(!has_button(&w, "Retry (F5)"));
+    assert!(!has_button(&w, "Retry"));
 }
 
 #[test]
@@ -672,11 +672,11 @@ fn status_counts_and_selection_size() {
     assert!(!has_selection_part(&w), "nothing is selected: no selection part");
     // Two folders: counted, no size.
     w.h.key("Home").key("Shift+Down");
-    assert!(has_label(&w, " \u{b7} 2 selected"), "{}", dump(&w));
+    assert!(has_label(&w, "2 selected"), "{}", dump(&w));
     // Everything: the size sums the files only.
     w.h.key("Ctrl+A");
     let size = w.shared.fmt.borrow().size(1_200 + 3_400_000 + 90_000_000, false);
-    assert!(has_label(&w, &format!(" \u{b7} 5 selected \u{b7} {size}")), "{}", dump(&w));
+    assert!(has_label(&w, &format!("5 selected, {size}")), "{}", dump(&w));
     w.h.key("Ctrl+Shift+A");
     assert!(!has_selection_part(&w));
     // A new arrival changes the count without any key.
@@ -700,7 +700,9 @@ fn free_space_requested_once_per_navigation() {
     let root = wp(r"C:\mod-made-up\reports");
     w.h.send(Box::new(Msg::Job { win: 1, done: JobDone::FreeSpace { root, free: Some(5_000_000_000), total: None } }));
     let free = w.shared.fmt.borrow().size(5_000_000_000, false);
-    assert!(has_label(&w, &format!("{free} free")), "{}", dump(&w));
+    // The drive block reads the volume's own answer and the drive's size from the cache.
+    let total = w.shared.fmt.borrow().size(1_990_000_000_000, false);
+    assert!(has_label(&w, &format!("{free} free of {total}")), "{}", dump(&w));
     // An answer for a folder the tab left is not shown.
     w.f.enumr.queue(&wp(r"C:\mod-made-up\reports"), fakes::listing(&reports()));
     w.h.key("F5");
@@ -711,17 +713,21 @@ fn free_space_requested_once_per_navigation() {
         done: JobDone::FreeSpace { root: wp(r"D:\elsewhere"), free: Some(1_000_000_000), total: None },
     }));
     let other = w.shared.fmt.borrow().size(1_000_000_000, false);
-    assert!(!has_label(&w, &format!("{other} free")));
+    assert!(!has_label(&w, &format!("{other} free of {total}")));
     // Once the disk answered for this folder and the tab moves on, the old number is gone until the new answer.
     w.h.send(Box::new(Msg::Job {
         win: 1,
         done: JobDone::FreeSpace { root: wp(r"C:\mod-made-up\reports"), free: Some(5_000_000_000), total: None },
     }));
-    assert!(has_label(&w, &format!("{free} free")), "{}", dump(&w));
+    assert!(has_label(&w, &format!("{free} free of {total}")), "{}", dump(&w));
     w.h.key("Home").key("Enter");
     w.pump();
     assert!(here(&w).ends_with("invoices"), "{}", here(&w));
-    assert!(!has_label(&w, &format!("{free} free")), "the old volume's space under the new folder: {}", dump(&w));
+    assert!(
+        !has_label(&w, &format!("{free} free of {total}")),
+        "the old volume's space under the new folder: {}",
+        dump(&w)
+    );
 }
 
 #[test]
@@ -1079,7 +1085,7 @@ fn lang_switch_rebuilds_labels() {
     assert!(has_label(&w, "5 elementi"), "the status line follows: {d}");
     assert_eq!(label(&w).as_deref(), Some("Indietro"), "the command table is rebuilt");
     // Widths and the sort the user chose stay.
-    w.h.click(PointL { x: 770, y: CHROME_H + 44 + 16 });
+    w.h.click(PointL { x: 770, y: CHROME_H + 88 + 16 });
     let sorted = w.fs().tabs().active().sort;
     w.shared.lang.set(UiLang::EN);
     w.h.send(Box::new(Msg::Lang));

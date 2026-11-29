@@ -718,6 +718,23 @@ fn settings_png_view(
     size: (i32, i32),
     safety: &crate::settings_pages::safety::SafetyView,
 ) -> bool {
+    settings_png_accent(dir, file, m, page, c, open, hot, size, safety, Default::default())
+}
+
+/// `settings_png_view` with the accent row's state (picker, refusal, high contrast).
+#[allow(clippy::too_many_arguments)] // preview helper: one flag per variant
+fn settings_png_accent(
+    dir: &Path,
+    file: &str,
+    m: Metrics,
+    page: crate::settings_pages::Page,
+    c: &Config,
+    open: (bool, bool),
+    hot: Option<crate::settings_view::Hit>,
+    size: (i32, i32),
+    safety: &crate::settings_pages::safety::SafetyView,
+    accent: crate::settings_pages::AccentView,
+) -> bool {
     use crate::settings_pages::{Ctx, Memory};
     let suite = crate::settings_pages::suite::preview_view();
     use crate::settings_view::{hit_id, window_pixels, Focus};
@@ -725,6 +742,7 @@ fn settings_png_view(
     let ctx = Ctx {
         screens: &mock.screens,
         picker_open: open.0,
+        accent,
         chooser_open: open.1,
         tray: &mock.tray,
         import: crate::start_import::Status::Idle,
@@ -1303,6 +1321,58 @@ pub fn run(dir: &str) -> i32 {
         for page in crate::settings_pages::Page::ALL {
             let file = format!("settings_{}{suffix}.png", page.slug());
             failures += i32::from(!settings_png(dir, &file, Metrics { dpi }, page));
+        }
+        // The accent row: a preset chosen, a custom pick refused with the picker open, a saved accent the background
+        // made unreadable, and Windows high contrast.
+        {
+            use crate::settings_pages::{AccentView, Page};
+            use oled_ui::theme::AccentRefusal;
+            let (m, safety) = (Metrics { dpi }, crate::settings_pages::safety::preview_view());
+            let base = plan().base_config();
+            let ice = Config { accent: crate::config::Accent(0x6CB6FF), ..base.clone() };
+            let faded = Config {
+                accent: crate::config::Accent(0xB5E35B),
+                background: crate::config::Background(0xC0C0C0),
+                ..base.clone()
+            };
+            let cases = [
+                ("settings_accent_preset", &ice, (false, false), AccentView::default(), (860, 600)),
+                (
+                    "settings_accent_refused",
+                    &ice,
+                    (false, false),
+                    AccentView {
+                        picker_open: true,
+                        refusal: Some(AccentRefusal::TooDark),
+                        pick: Some(crate::config::Accent(0x2A4FB0)),
+                        ..AccentView::default()
+                    },
+                    (860, 900),
+                ),
+                ("settings_accent_unreadable", &faded, (false, false), AccentView::default(), (860, 600)),
+                (
+                    "settings_accent_high_contrast",
+                    &ice,
+                    (false, false),
+                    AccentView { high_contrast: true, ..AccentView::default() },
+                    (860, 600),
+                ),
+            ];
+            for (name, c, open, accent, size) in cases {
+                let file = format!("{name}{suffix}.png");
+                failures += i32::from(!settings_png_accent(
+                    dir,
+                    &file,
+                    m,
+                    Page::Appearance,
+                    c,
+                    open,
+                    None,
+                    size,
+                    &safety,
+                    accent,
+                ));
+            }
         }
         // Safety with two config problems (the banner).
         let file = format!("settings_safety_problems{suffix}.png");

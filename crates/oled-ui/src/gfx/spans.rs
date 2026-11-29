@@ -22,9 +22,19 @@ impl Canvas<'_> {
                 continue;
             }
             let (y0, y1) = ((i32::from(top) + dy).max(ct), (i32::from(bottom) + dy).min(cb));
+            // The same source over the same destination gives the same pixel: a run of equal pixels costs one blend.
+            let mut memo: Option<(u32, u32)> = None;
             for y in y0..y1 {
                 let at = (y * self.w + x) as usize;
-                self.buf[at] = over(self.buf[at], src);
+                let d = self.buf[at];
+                self.buf[at] = match memo {
+                    Some((from, to)) if from == d => to,
+                    _ => {
+                        let to = over(d, src);
+                        memo = Some((d, to));
+                        to
+                    }
+                };
             }
         }
     }

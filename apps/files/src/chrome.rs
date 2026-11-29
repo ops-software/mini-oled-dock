@@ -6,7 +6,7 @@ use oled_ui::host::Caption;
 use oled_ui::model::FgRole;
 use oled_ui::node::Text;
 use oled_ui::theme::TypeRole;
-use oled_ui::tokens::{CAPTION_BTN_W, TAB_ROW_H, TITLEBAR_H};
+use oled_ui::tokens::{CAPTION_BTN_W, TITLEBAR_H};
 use oled_ui::widgets::{CaptionButtons, CaptionOut, TabStrip, TextLabel};
 use oled_ui::{
     CaptionHit, Event, EventCx, Key, LayoutCx, PaintCx, PointP, RectP, Reply, Scale, Screen, Widget, WidgetId,
@@ -27,9 +27,12 @@ const ID_BETA: WidgetId = WidgetId(22);
 const BETA_GAP: i32 = 12;
 const BETA_W: i32 = 48;
 const TABS_GAP: i32 = 8;
+/// The tab row under a system caption (logical px): tabs of 32 centred in it.
+pub const TAB_ROW_H: i32 = 38;
 
-/// What the strip shows, to tell a change from a repaint: key, label, tip, busy, error.
-type Sig = (u64, String, String, bool, bool);
+/// What the strip shows, to tell a change from a repaint: key, label, tip, busy, error, and the art (its address in
+/// the window's book: a new book or another art is a change).
+type Sig = (u64, String, String, bool, bool, usize);
 
 pub struct Chrome {
     strip: TabStrip,
@@ -59,7 +62,7 @@ impl Default for Chrome {
 impl Chrome {
     pub fn new() -> Chrome {
         Chrome {
-            strip: TabStrip::new(ID_STRIP),
+            strip: TabStrip::new(ID_STRIP).with_click_look(),
             buttons: CaptionButtons::new(ID_BUTTONS),
             beta: TextLabel::new(ID_BETA, Text::Borrowed(""), TypeRole::Caption, FgRole::Tertiary),
             rects: ChromeRects::default(),
@@ -148,7 +151,7 @@ pub fn layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) -> RectP {
     let caption = cx.effective_caption();
     let rc = rects(caption, r.w(), cx.scale());
     let lang = cx.lang();
-    let (specs, selected) = (s.tabs.specs(lang), s.tabs.active().id.0 as u64);
+    let (specs, selected) = (tab::specs_of(s, lang), s.tabs.active().id.0 as u64);
     let sig = sig_of(&specs, selected);
     let me = &mut s.chrome;
     if sig != me.sig {
@@ -178,7 +181,9 @@ fn sig_of(specs: &[oled_ui::widgets::TabSpec], selected: u64) -> (Vec<Sig>, u64)
     let v = specs
         .iter()
         .map(|t| {
-            (t.key, t.label.to_string(), t.tip.as_ref().map(|x| x.to_string()).unwrap_or_default(), t.busy, t.error)
+            let tip = t.tip.as_ref().map(|x| x.to_string()).unwrap_or_default();
+            let art = t.icon.as_ref().map_or(0, |i| std::rc::Rc::as_ptr(i) as usize);
+            (t.key, t.label.to_string(), tip, t.busy, t.error, art)
         })
         .collect();
     (v, selected)
@@ -199,7 +204,7 @@ pub fn paint(s: &FilesScreen, cx: &mut PaintCx) {
 /// them).
 pub(crate) fn sync(s: &mut FilesScreen, cx: &mut EventCx) {
     let lang = s.shared.lang.get();
-    let (specs, selected) = (s.tabs.specs(lang), s.tabs.active().id.0 as u64);
+    let (specs, selected) = (tab::specs_of(s, lang), s.tabs.active().id.0 as u64);
     let sig = sig_of(&specs, selected);
     let me = &mut s.chrome;
     if sig != me.sig || me.stale {

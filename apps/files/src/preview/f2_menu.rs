@@ -33,14 +33,10 @@ fn context_menu_background(h: &mut Harness<FilesScreen>, fakes: &Fakes) {
     h.render();
 }
 
-/// The More button, the last of the right cluster: clicked at the centre of its own rect.
+/// The More button of the command bar, reached with the keyboard.
 fn more_menu(h: &mut Harness<FilesScreen>, fakes: &Fakes) {
     settle(h, fakes);
-    let scale = f64::from(h.render().w) / f64::from(WINDOW_SIZE.w);
-    let r = crate::toolbar::right_rects(h.screen())[3];
-    let logical = |px: i32| (f64::from(px) / scale).round() as i32;
-    h.click(PointL { x: logical((r.l + r.r) / 2), y: logical((r.t + r.b) / 2) });
-    h.render();
+    super::command_bar::open_more(h);
 }
 
 fn scene(name: &'static str, script: fn(&mut Harness<FilesScreen>, &Fakes)) -> Scene {

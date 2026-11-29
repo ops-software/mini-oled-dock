@@ -26,6 +26,18 @@ const OFF_TRACK_HOT: u32 = 20;
 /// The lowest alpha of the busy pulse.
 const BUSY_LOW: u32 = 120;
 
+/// The accent plate of an "on" control (toggle track, checkbox fill): the accent under the pointer's fade `t`, and
+/// the accent at 78 % (the old press level) while pressed.
+pub(crate) fn accent_plate(c: &crate::theme::ColorTokens, t: f32, pressed: bool) -> Ink {
+    let a = c.accent_ui;
+    if pressed {
+        let k = |v: u32| (v * 200 + 127) / 255;
+        return Ink { rgb: (k(a.rgb.0), k(a.rgb.1), k(a.rgb.2)), a: a.a };
+    }
+    let hot = lerp_ink(a, Ink { rgb: (255, 255, 255), a: a.a }, 0.25);
+    lerp_ink(a, hot, t)
+}
+
 /// An on/off switch with its label.
 pub struct Toggle {
     id: WidgetId,
@@ -125,7 +137,7 @@ impl Widget for Toggle {
         let knob_r = RectP::wh(kcx - k / 2, kcy - k / 2, k, k);
 
         let (track_ink, knob_ink) = if self.on {
-            (lerp_ink(c.fill_selected, c.fill_selected_hot, t), c.fg_on_selected)
+            (accent_plate(&c, t, pressed), c.fg_on_selected)
         } else {
             let hot = Ink { a: (c.toggle_off_track.a + OFF_TRACK_HOT).min(255), ..c.toggle_off_track };
             (lerp_ink(c.toggle_off_track, hot, t), lerp_ink(c.toggle_off_knob, c.fg_hot, t))
@@ -242,7 +254,7 @@ mod tests {
         let track = rect_wh(x, y, w, h);
         let ky = y + (h - knob) / 2;
         if on {
-            cv.fill_rr(track, h / 2, (255, 255, 255), 235);
+            cv.fill_rr(track, h / 2, (255, 255, 255), 255);
             cv.fill_rr(rect_wh(x + w - inset - knob, ky, knob, knob), knob / 2, (0, 0, 0), 255);
         } else {
             cv.fill_rr(track, h / 2, (255, 255, 255), 40);

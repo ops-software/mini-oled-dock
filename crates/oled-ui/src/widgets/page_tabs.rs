@@ -286,6 +286,6 @@ mod tests {
         assert_eq!(probe(&mut h), 0);
         h.hover(PointL { x: 30, y: 20 });
         h.advance(200);
-        assert_eq!(probe(&mut h), 20, "FILL_HOVER");
+        assert_eq!(probe(&mut h), 26, "FILL_HOVER");
     }
 }

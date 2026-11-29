@@ -5,6 +5,7 @@ pub enum Page {
     #[default]
     Processes,
     Performance,
+    Details,
     Startup,
     Services,
 }
@@ -47,6 +48,7 @@ pub enum ColumnId {
     Started,
     Path,
     CommandLine,
+    Image,
     Status,
     Gpu,
     GpuEngine,

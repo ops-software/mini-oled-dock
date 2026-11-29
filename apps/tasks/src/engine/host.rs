@@ -4,6 +4,7 @@ use crate::engine::frame::{Frame, Sampler};
 use crate::engine::paths::{PathSampler, Win32Paths};
 use crate::engine::services::{ScmServices, ServiceSampler};
 use crate::engine::sys::{CoreSampler, ProcSampler};
+use crate::engine::sysinfo::{SysSampler, WinSys};
 use crate::engine::windows::{Win32Windows, WindowSampler};
 use oled_sysmon::cpu::{logical_cpus, SystemCpu};
 use oled_sysmon::mem::memory;
@@ -185,8 +186,9 @@ impl Worker {
                     work.windows_fresh = false;
                     work.services_fresh = false;
                     work.error = None;
+                    work.sys_extra = None;
                     for s in &mut self.samplers {
-                        if control.need.has(s.need()) {
+                        if s.wanted(control.need) {
                             // A failed sampler leaves its error in the frame (ProcSampler) or its old data.
                             let _ = s.sample(start, &mut work);
                         }
@@ -277,6 +279,7 @@ impl SamplerHost {
             into.sys.clone_from(&slot.sys);
             into.error = slot.error;
             into.tick_us = slot.tick_us;
+            into.sys_extra.clone_from(&slot.sys_extra);
             into.added.clear();
             into.gone.clear();
             into.dt_ms = dt_ms;
@@ -320,7 +323,8 @@ impl Drop for SamplerHost {
     }
 }
 
-/// ProcSampler, PathSampler<Win32Paths>, CoreSampler, WindowSampler<Win32Windows>, ServiceSampler<ScmServices>, in this order.
+/// ProcSampler, PathSampler<Win32Paths>, CoreSampler, WindowSampler<Win32Windows>, ServiceSampler<ScmServices>,
+/// SysSampler<WinSys>, in this order.
 pub fn default_samplers() -> Vec<Box<dyn Sampler>> {
     vec![
         Box::new(ProcSampler::new()),
@@ -328,6 +332,7 @@ pub fn default_samplers() -> Vec<Box<dyn Sampler>> {
         Box::new(CoreSampler::new()),
         Box::new(WindowSampler::new(Win32Windows)),
         Box::new(ServiceSampler::new(ScmServices)),
+        Box::new(SysSampler::new(WinSys::default())),
     ]
 }
 

@@ -1,6 +1,6 @@
 {
  "size": [
-  640,
+  800,
   560
  ],
  "mode": "list",
@@ -713,7 +713,7 @@
  ],
  "ticks": 2,
  "input": [
-  "click 200,118",
+  "click 200,176",
   "key Down",
   "key Down"
  ]

@@ -1,14 +1,15 @@
 //! The column header of the virtual table (K2a.5, menu K2a.6): cell geometry, painting and the header menu's items.
 
+use super::paint::{paint_plate, PlateState};
 use crate::command::CommandId;
 use crate::cx::{MenuItem, PaintCx};
 use crate::geom::{RectP, Scale};
 use crate::glyph::Glyph;
-use crate::model::{Align, Column, SortDir};
+use crate::model::{Align, ColId, Column, SortDir, TableLook};
 use crate::node::{NodeId, WidgetId};
 use crate::strings::{k, UiLang};
 use crate::text::Trim;
-use crate::theme::TypeRole;
+use crate::theme::{Ink, TypeRole};
 
 /// A header cell's node slot is this plus the column's index in the columns Vec.
 pub(crate) const CELL_SLOT: u32 = 0x4000_0000;
@@ -72,6 +73,7 @@ pub(crate) fn slot_col(slot: u32) -> Option<Result<usize, usize>> {
 
 /// Paints the header: a plate per hot or pressed cell, the titles, the sort chevron, the column separators while the
 /// header is hovered, and the line under it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     cx: &mut PaintCx,
     owner: WidgetId,
@@ -79,7 +81,14 @@ pub(crate) fn paint(
     columns: &[Column],
     header: RectP,
     focus_col: Option<usize>,
+    look: TableLook,
+    legends: &[(ColId, Ink)],
+    first_label: Option<i32>,
 ) {
+    if look == TableLook::A {
+        paint_a(cx, owner, cells, columns, header, focus_col, legends, first_label);
+        return;
+    }
     let scale: Scale = cx.scale();
     let radius = cx.px(cx.tokens().radius.s);
     let c = cx.tokens().color.clone();
@@ -106,7 +115,7 @@ pub(crate) fn paint(
         if let Some(dir) = col.sort {
             let x = (text_r.l + drawn + gap).min(h.rect.r - pad - chev);
             let g = RectP::wh(x, h.rect.t + (h.rect.h() - chev) / 2, chev, chev);
-            cx.glyph(g, if dir == SortDir::Asc { Glyph::SortUp } else { Glyph::SortDown }, ink);
+            cx.glyph(g, if dir == SortDir::Asc { Glyph::LineChevronUp } else { Glyph::LineChevronDown }, ink);
         }
         if focus_col == Some(h.col) && cx.focused(id) {
             cx.focus_ring(h.rect, radius, true);
@@ -116,6 +125,127 @@ pub(crate) fn paint(
         let inset = cx.px(6);
         for h in cells.iter().filter(|h| h.rect.r < header.r) {
             cx.vline(h.rect.r - 1, header.t + inset, header.b - inset, c.separator);
+        }
+    }
+    cx.hline(header.l, header.r, header.b - 1, c.separator);
+}
+
+/// The direction the first click on a column sorts: the sorted column flips, another starts at its first direction.
+pub(crate) fn click_dir(col: &Column) -> SortDir {
+    match col.sort {
+        Some(SortDir::Asc) => SortDir::Desc,
+        Some(SortDir::Desc) => SortDir::Asc,
+        None => col.first_sort,
+    }
+}
+
+/// The chevron of a sort direction (up ascending).
+fn dir_glyph(dir: SortDir) -> Glyph {
+    if dir == SortDir::Asc {
+        Glyph::LineChevronUp
+    } else {
+        Glyph::LineChevronDown
+    }
+}
+
+/// One header label at `weight` (None: the role's), starting at `x`, centred in `h.rect`'s height; returns its width.
+fn label(cx: &mut PaintCx, s: &str, weight: Option<u16>, x: i32, max_w: i32, h: RectP, ink: Ink) -> i32 {
+    let (scale, ts) = (cx.scale(), cx.tokens().text_scale);
+    let font = cx.res.text.font(TypeRole::Caption, weight, scale, ts);
+    let opts = crate::text::LayoutOpts { max_width: Some(max_w.max(0)), trim: Trim::End, wrap: false };
+    let l = cx.res.text.layout(s, font, &opts);
+    cx.text(&l, crate::geom::PointP { x, y: h.t + (h.h() - l.height) / 2 }, ink);
+    l.width
+}
+
+/// The label's width as it would be drawn (at `weight`), trimmed to `max_w`.
+fn label_w(cx: &mut PaintCx, s: &str, weight: Option<u16>, max_w: i32) -> i32 {
+    let (scale, ts) = (cx.scale(), cx.tokens().text_scale);
+    let font = cx.res.text.font(TypeRole::Caption, weight, scale, ts);
+    cx.res.text.width(s, font).min(max_w.max(0))
+}
+
+/// The header in the A look: no plate at rest; a hovered cell has the hover plate with its rim and a ghost chevron
+/// that points the way the first click sorts; a pressed one the press plate and the label in Ink 1; the sorted one
+/// its label in Ink 1 at weight 600 and its chevron in Ink 1. Numbers are right-aligned; a column with a legend has
+/// its 7 x 7 square before the label. `first_label`: the x where the first cell's label starts (a file list lines it up
+/// with the names), when it lies inside that cell.
+#[allow(clippy::too_many_arguments)]
+fn paint_a(
+    cx: &mut PaintCx,
+    owner: WidgetId,
+    cells: &[HeaderCell],
+    columns: &[Column],
+    header: RectP,
+    focus_col: Option<usize>,
+    legends: &[(ColId, Ink)],
+    first_label: Option<i32>,
+) {
+    let s: Scale = cx.scale();
+    let radius = cx.px(cx.tokens().radius.s);
+    let c = cx.tokens().color.clone();
+    for h in cells {
+        let col = &columns[h.col];
+        let id = cell_id(owner, h.col);
+        let (pressed, hot) = (cx.pressed(id), cx.hot(id));
+        let t = cx.hover_t(id);
+        let plate = h.rect.inset(0, s.px(2));
+        let state = if pressed {
+            PlateState::Pressed
+        } else if hot || t > 0.0 {
+            PlateState::Hover(t.max(if hot { 1.0 } else { 0.0 }))
+        } else {
+            PlateState::Rest
+        };
+        paint_plate(cx, plate, radius, state);
+        let hc_hot = cx.tokens().high_contrast && (pressed || hot);
+        let sorted = col.sort;
+        let (ink, weight) = if hc_hot {
+            (c.fg_hot, None)
+        } else if sorted.is_some() {
+            (c.fg_primary, Some(600))
+        } else if pressed {
+            (c.fg_primary, None)
+        } else {
+            (c.fg_secondary, None)
+        };
+        let pad = s.px(12);
+        let lead = first_label.filter(|_| cells.first().is_some_and(|f| f.col == h.col));
+        let inner_l = lead.map_or(h.rect.l + pad, |x| x.clamp(h.rect.l + pad, (h.rect.r - pad).max(h.rect.l + pad)));
+        let inner_r = h.rect.r - pad;
+        let chev = s.px(12);
+        let gap = s.px(6);
+        let hc = cx.tokens().high_contrast;
+        let legend = legends.iter().find(|(id, _)| *id == col.id).map(|(_, ink)| if hc { c.fg_primary } else { *ink });
+        let sq = s.px(7);
+        let lead = if legend.is_some() { sq + gap } else { 0 };
+        // The chevron: the sorted one always; the ghost one while the pointer is on the cell.
+        let (dir, chev_ink) = match sorted {
+            Some(d) => (Some(d), if hc_hot { c.fg_hot } else { c.fg_primary }),
+            None if hot && !pressed => (Some(click_dir(col)), c.fg_tertiary),
+            None => (None, c.fg_tertiary),
+        };
+        let right = col.align == Align::End;
+        let room = (inner_r - inner_l - lead).max(0);
+        let w = label_w(cx, &col.title, weight, room - if sorted.is_some() { chev + gap } else { 0 });
+        let block = lead + w + if dir.is_some() { gap + chev } else { 0 };
+        let mut x = if right { (inner_r - block).max(inner_l) } else { inner_l };
+        let ys = h.rect.t + (h.rect.h() - sq) / 2;
+        if let Some(ink) = legend {
+            cx.fill(RectP::wh(x, ys, sq, sq), s.px(2), ink);
+            x += lead;
+        }
+        let drawn = label(cx, &col.title, weight, x, room - if sorted.is_some() { chev + gap } else { 0 }, h.rect, ink);
+        if let Some(d) = dir {
+            let gx = x + drawn + gap;
+            // The ghost never covers the next cell: it needs the room.
+            if gx + chev <= h.rect.r - s.px(4) {
+                let g = RectP::wh(gx, h.rect.t + (h.rect.h() - chev) / 2, chev, chev);
+                cx.glyph(g, dir_glyph(d), chev_ink);
+            }
+        }
+        if focus_col == Some(h.col) && cx.focused(id) {
+            cx.focus_ring(h.rect, radius, true);
         }
     }
     cx.hline(header.l, header.r, header.b - 1, c.separator);

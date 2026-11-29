@@ -204,6 +204,33 @@ fn restart_dock_only_on_the_dock() {
 }
 
 #[test]
+fn tuning_never_reaches_a_process_without_an_image() {
+    use DenyReason::*;
+    let h = helper();
+    // A minimal process (no image path) by any name: Critical for priority and efficiency, whatever else it is.
+    for name in ["Registry", "Memory Compression", "Secure System", "System", "vmmem", "app.exe", ""] {
+        let t = TargetFacts { image_name: name.into(), has_image_path: false, ..plain(1500, 99) };
+        for verb in [TargetVerb::SetPriority, TargetVerb::SetEfficiency] {
+            assert_eq!(check_target(verb, &t, &h), Err(Critical), "{verb:?} {name:?}");
+        }
+        // The rules of the other verbs are unchanged: an ordinary name without a path is only a name to them.
+        if !CRITICAL_IMAGES.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+            assert_eq!(check_target(TargetVerb::Terminate, &t, &h), Ok(()), "{name:?}");
+        }
+        assert_eq!(check_target(TargetVerb::QueryCommandLine, &t, &h), Ok(()), "{name:?}");
+    }
+    // The rules before it still come first; with an image path the process is judged as before.
+    let gone = TargetFacts { live_created: None, has_image_path: false, ..plain(1500, 99) };
+    assert_eq!(check_target(TargetVerb::SetPriority, &gone, &h), Err(Gone));
+    let other = TargetFacts { session: 2, has_image_path: false, ..plain(1500, 99) };
+    assert_eq!(check_target(TargetVerb::SetEfficiency, &other, &h), Err(OtherSession));
+    let system = TargetFacts { has_image_path: false, ..plain(4, 0) };
+    assert_eq!(check_target(TargetVerb::SetPriority, &system, &h), Err(OwnProcess));
+    assert_eq!(check_target(TargetVerb::SetPriority, &plain(1500, 99), &h), Ok(()));
+    assert_eq!(check_target(TargetVerb::SetEfficiency, &plain(1500, 99), &h), Ok(()));
+}
+
+#[test]
 fn fake_csrss_is_not_critical() {
     // A copy in a download folder is not protected by its name.
     assert!(!is_critical_image("csrss.exe", true, false));

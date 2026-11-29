@@ -223,7 +223,7 @@ impl TextEngine for GdiTextEngine {
         }
         let Some(gdi) = self.gdi() else { return FontId(0) };
         let faces: &[&str] = match role {
-            TypeRole::Title => &tokens::FACE_TITLE,
+            TypeRole::Title | TypeRole::Figure => &tokens::FACE_TITLE,
             TypeRole::Display => &tokens::FACE_DISPLAY,
             _ => &tokens::FACE_TEXT,
         };

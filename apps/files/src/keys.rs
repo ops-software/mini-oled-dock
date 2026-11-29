@@ -1,6 +1,6 @@
 //! The keyboard (P3-files-app 2.2, SPEC-files 5.4.1 within F1-F4): every command with its chords, label, parity with
 //! File Explorer and slice; the command table built from it; and run(), which hands each command to its owner's
-//! module. Keys the tables do not name (Ctrl+C/X/V, the filter chords, F7, F8, F11 and the rest of F5-F7) are not
+//! module. Keys the tables do not name (F7, F8, F11 and the rest of F5-F7) are not
 //! bound, so Windows' or the kit's default applies.
 
 use oled_sys::i18n::S;
@@ -10,7 +10,10 @@ use oled_ui::{Chord, CommandId, CommandTable, EventCx, Key, Mods, Reply, UiLang}
 
 use crate::tr::{k, t_any, tf};
 use crate::window::FilesScreen;
-use crate::{about, home, menu, open, ops_ui, pathline, rename, sidebar, tab, toolmenus, window};
+use crate::{
+    about, clip_files, details_pane, home, menu, open, ops_ui, pathline, rename, sidebar, tab, toolbar, toolmenus,
+    window,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -62,6 +65,11 @@ pub enum Cmd {
     OpenInExplorer,
     Escape,
     About,
+    Cut,
+    Copy,
+    Paste,
+    FocusSearch,
+    DetailsPane,
 }
 
 /// How a row compares with File Explorer's key: the same, ours only, or to verify live.
@@ -168,6 +176,11 @@ pub const TABLE: &[KeyRow] = &[
     row(Cmd::OpenInExplorer, &[Named("Ctrl+Shift+O")], k::FILES_ACTION_OPEN_EXPLORER, Ours, F2),
     row(Cmd::Escape, &[Named("Esc")], k::FILES_CMD_ESCAPE, Same, F1a),
     row(Cmd::About, &[], k::FILES_MORE_ABOUT, Ours, F4),
+    row(Cmd::Cut, &[Named("Ctrl+X")], k::FILES_CMD_CUT, Same, F3),
+    row(Cmd::Copy, &[Named("Ctrl+C")], k::FILES_CMD_COPY, Same, F3),
+    row(Cmd::Paste, &[Named("Ctrl+V")], k::FILES_CMD_PASTE, Same, F3),
+    row(Cmd::FocusSearch, &[Named("Ctrl+F"), Named("Ctrl+E"), Named("F3")], k::FILES_CMD_SEARCH, Same, F4),
+    row(Cmd::DetailsPane, &[Named("Alt+Shift+P")], k::FILES_CMD_DETAILS_PANE, Same, F4),
 ];
 
 /// A row's label: its key (the window's table or the kit's), Tab1-Tab8 with their digit, About with the app's name.
@@ -184,6 +197,16 @@ fn label(r: &KeyRow, lang: UiLang) -> oled_ui::node::Text {
     t_any(r.label, lang)
 }
 
+/// The line glyph a command carries in menus (the others show none).
+pub fn menu_glyph(cmd: Cmd) -> Option<oled_ui::Glyph> {
+    match cmd {
+        Cmd::CopyPath => Some(oled_ui::Glyph::CmdCopy),
+        Cmd::Properties => Some(oled_ui::Glyph::LineInfo),
+        Cmd::OpenInExplorer => Some(oled_ui::Glyph::LineExternal),
+        _ => None,
+    }
+}
+
 /// CommandId(cmd as u32) for every row: its first chord as the chord, its second as the alt chord, a third through a
 /// second command (THIRD_CHORD + cmd). A chord the table cannot bind is left out and logged.
 pub fn command_table(lang: UiLang) -> CommandTable {
@@ -192,6 +215,9 @@ pub fn command_table(lang: UiLang) -> CommandTable {
         let chords: Vec<Chord> = r.chords.iter().filter_map(ChordSrc::chord).collect();
         let text = label(r, lang);
         let mut c = UiCmd::new(CommandId(r.cmd as u32), text.clone());
+        if let Some(g) = menu_glyph(r.cmd) {
+            c = c.glyph(g);
+        }
         if let Some(&first) = chords.first() {
             c = c.chord(first);
         }
@@ -253,8 +279,11 @@ pub fn run(s: &mut FilesScreen, cx: &mut EventCx, cmd: Cmd) -> Reply {
         Cmd::Open | Cmd::Properties | Cmd::OpenInExplorer => open::cmd(s, cx, cmd),
         Cmd::OurMenu | Cmd::SystemMenu | Cmd::CopyPath => menu::cmd(s, cx, cmd),
         Cmd::HiddenItems => toolmenus::cmd(s, cx, cmd),
+        Cmd::Cut | Cmd::Copy | Cmd::Paste => clip_files::cmd(s, cx, cmd),
         Cmd::Recycle | Cmd::DeletePermanent | Cmd::Undo | Cmd::Redo | Cmd::OpsFlyout => ops_ui::cmd(s, cx, cmd),
         Cmd::Rename | Cmd::NewFolder => rename::cmd(s, cx, cmd),
         Cmd::About => about::cmd(s, cx, cmd),
+        Cmd::FocusSearch => toolbar::focus_search(s, cx),
+        Cmd::DetailsPane => details_pane::cmd(s, cx, cmd),
     }
 }

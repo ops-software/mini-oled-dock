@@ -2,15 +2,17 @@
 //! places and the two hand-offs, in one scrollable page. One Tab stop per section, the arrows rove inside it.
 
 use oled_trust::frame::files::Location;
+use oled_ui::art::Art;
 use oled_ui::model::Align;
 use oled_ui::node::{Actions, Focusable, Node, NodeFlags, NodeId, Role, Text};
 use oled_ui::text::{LayoutOpts, Trim};
 use oled_ui::theme::TypeRole;
 use oled_ui::widgets::{ScrollBar, ScrollOut};
-use oled_ui::{Event, EventCx, Glyph, Key, LayoutCx, MouseButton, PaintCx, PointP, RectP, Reply, Widget, WidgetId};
+use oled_ui::{Event, EventCx, Key, LayoutCx, MouseButton, PaintCx, PointP, RectP, Reply, Widget, WidgetId};
 
 use crate::drives::{DriveInfo, DriveKind};
 use crate::handoff::{self, Target};
+use crate::icons;
 use crate::keys::Cmd;
 use crate::listing::WidePath;
 use crate::pins;
@@ -55,7 +57,8 @@ pub enum Shape {
 pub struct HItem {
     pub section: u8,
     pub shape: Shape,
-    pub glyph: Glyph,
+    /// Its art: a folder's by its path, a drive's by its kind, the places' own.
+    pub art: Art,
     pub label: String,
     /// The label's lines of a tile, with their widths (physical px).
     lines: Vec<(String, i32)>,
@@ -137,11 +140,13 @@ pub fn content(s: &FilesScreen) -> Vec<HItem> {
     let lang = shared.lang.get();
     let fmt = shared.fmt.borrow().clone();
     let like = shared.opts.borrow().sizes_like_explorer;
+    let known = shared.known.borrow();
+    let drives = shared.drives.borrow();
     let mut out = Vec::new();
-    let blank = |section: u8, shape: Shape, glyph: Glyph, label: String, go: Go| HItem {
+    let blank = |section: u8, shape: Shape, art: Art, label: String, go: Go| HItem {
         section,
         shape,
-        glyph,
+        art,
         label,
         lines: Vec::new(),
         detail: None,
@@ -151,31 +156,32 @@ pub fn content(s: &FilesScreen) -> Vec<HItem> {
         rect: RectP::EMPTY,
     };
     for p in pins::paths(shared) {
-        let mut it = blank(0, Shape::Tile, Glyph::Folder, place_name(&p), Go::Folder(p.clone()));
+        let art = icons::place_art(&p, &known, drives.all());
+        let mut it = blank(0, Shape::Tile, art, place_name(&p), Go::Folder(p.clone()));
         it.disabled = s.side.is_missing(&p);
         out.push(it);
     }
-    let drives = shared.drives.borrow();
+    let system = known.system_drive();
     for d in drives.all().iter().filter(|d| d.kind != DriveKind::Network) {
-        out.push(drive_item(d, 1, lang, &fmt, like));
+        out.push(drive_item(d, 1, lang, &fmt, like, system));
     }
     for d in drives.all().iter().filter(|d| d.kind == DriveKind::Network) {
-        out.push(drive_item(d, 2, lang, &fmt, like));
+        out.push(drive_item(d, 2, lang, &fmt, like, system));
     }
     for p in sidebar::network_places(shared) {
-        out.push(blank(2, Shape::Row, Glyph::Network, p.to_string_lossy(), Go::Folder(p)));
+        out.push(blank(2, Shape::Row, Art::DriveNetwork, p.to_string_lossy(), Go::Folder(p)));
     }
     out.push(blank(
         3,
         Shape::Row,
-        Glyph::Delete,
+        Art::RecycleBin,
         t(k::FILES_SIDE_RECYCLE_BIN, lang).into_owned(),
         Go::Handoff(Target::RecycleBin),
     ));
     out.push(blank(
         3,
         Shape::Row,
-        Glyph::Monitor,
+        Art::ThisPc,
         t(k::FILES_HOME_PHONES, lang).into_owned(),
         Go::Handoff(Target::ThisPc),
     ));
@@ -183,7 +189,14 @@ pub fn content(s: &FilesScreen) -> Vec<HItem> {
     out
 }
 
-fn drive_item(d: &DriveInfo, section: u8, lang: oled_ui::UiLang, fmt: &crate::format::Fmt, like: bool) -> HItem {
+fn drive_item(
+    d: &DriveInfo,
+    section: u8,
+    lang: oled_ui::UiLang,
+    fmt: &crate::format::Fmt,
+    like: bool,
+    system: Option<u8>,
+) -> HItem {
     let net = d.kind == DriveKind::Network;
     let detail = match (d.free, d.total, net || !d.ready) {
         (Some(f), Some(t), false) => Some(
@@ -201,7 +214,7 @@ fn drive_item(d: &DriveInfo, section: u8, lang: oled_ui::UiLang, fmt: &crate::fo
     HItem {
         section,
         shape: Shape::Row,
-        glyph: if net { Glyph::Network } else { Glyph::Disk },
+        art: icons::drive_art(d.kind, d.letter, system),
         label: drive_title(d, lang),
         lines: Vec::new(),
         detail,
@@ -348,7 +361,15 @@ pub fn home_paint(s: &FilesScreen, cx: &mut PaintCx) {
                 continue;
             }
             let id = h.node(i);
-            let ink = if it.disabled { c.fg_disabled } else { c.fg_secondary };
+            // A drive that is not ready draws its art at half alpha.
+            let op = if it.disabled { 128 } else { 255 };
+            let art = |cx: &mut PaintCx, a: Art, at: PointP, size: i32| {
+                let px = u32::try_from(size).unwrap_or(0);
+                match s.art.image(a, px) {
+                    Some(b) => cx.image(b, at, size, op),
+                    None => cx.image(&s.art.shared(a, px), at, size, op),
+                }
+            };
             if !it.disabled {
                 let t = cx.hover_t(id);
                 if cx.pressed(id) {
@@ -362,7 +383,7 @@ pub fn home_paint(s: &FilesScreen, cx: &mut PaintCx) {
                 Shape::Tile => {
                     let icon = cx.px(ICON);
                     let gx = it.rect.l + (it.rect.w() - icon) / 2;
-                    cx.glyph(RectP::wh(gx, it.rect.t + cx.px(8), icon, icon), it.glyph, ink);
+                    art(cx, it.art, PointP { x: gx, y: it.rect.t + cx.px(8) }, icon);
                     let line_h = cx.px(16);
                     for (n, (text, w)) in it.lines.iter().enumerate() {
                         let room = RectP {
@@ -384,16 +405,9 @@ pub fn home_paint(s: &FilesScreen, cx: &mut PaintCx) {
                 }
                 Shape::Row => {
                     let icon = cx.px(ICON_ROW);
-                    cx.glyph(
-                        RectP::wh(
-                            it.rect.l + cx.px(10),
-                            it.rect.t + (it.rect.h() - icon) / 2 - cx.px(if it.used_pct.is_some() { 2 } else { 0 }),
-                            icon,
-                            icon,
-                        ),
-                        it.glyph,
-                        ink,
-                    );
+                    let lift = cx.px(if it.used_pct.is_some() { 2 } else { 0 });
+                    let at = PointP { x: it.rect.l + cx.px(10), y: it.rect.t + (it.rect.h() - icon) / 2 - lift };
+                    art(cx, it.art, at, icon);
                     let text_r = RectP {
                         l: it.rect.l + cx.px(ICON_LABEL),
                         r: it.rect.r - cx.px(10),
@@ -428,12 +442,7 @@ pub fn home_paint(s: &FilesScreen, cx: &mut PaintCx) {
                             cx.fill(bar, cx.px(2), c.slider_rail);
                         }
                         let fill = RectP { r: bar.l + bar.w() * pct.min(100) as i32 / 100, ..bar };
-                        let ink = if pct > BAR_ATTENTION {
-                            c.accent_attention
-                        } else {
-                            oled_ui::Ink { a: 230, ..c.fg_primary }
-                        };
-                        cx.fill(fill, cx.px(2), ink);
+                        cx.fill(fill, cx.px(2), bar_ink(&c, hc, pct));
                     }
                 }
             }
@@ -548,6 +557,17 @@ pub fn cmd(s: &mut FilesScreen, cx: &mut EventCx, c: Cmd) -> Reply {
         return Reply::Redraw;
     }
     Reply::None
+}
+
+/// The fill of a drive's capacity bar: the disk hue, attention above the limit, the accent (Highlight) in high contrast.
+pub fn bar_ink(c: &oled_ui::ColorTokens, high_contrast: bool, pct: u64) -> oled_ui::Ink {
+    if bar_attention(pct) {
+        c.accent_attention
+    } else if high_contrast {
+        c.accent_ui
+    } else {
+        c.res_disk
+    }
 }
 
 /// Whether a drive's bar is in the attention colour.

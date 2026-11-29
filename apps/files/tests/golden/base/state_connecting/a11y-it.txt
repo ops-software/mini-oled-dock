@@ -5,14 +5,19 @@ TabList
 Button "Indietro · Alt+←" [disabled]
 Button "Avanti · Alt+→" [disabled]
 Button "Su · Alt+↑" [disabled]
-Button "Nuovo" [focusable]
-Button "Ordina" [focusable]
-Button "Visualizza" [focusable]
-Button "Altro" [focusable]
+Button "Cerca in share" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] ""
 Toolbar "Percorso"
   Link "\\\\made-up-server\\share" [focusable]
   Button "Sottocartelle"
   Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [disabled]
+  Button "Copia" [disabled]
+  Button "Incolla" [disabled]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
 ColumnHeader "Nome" [focusable]
 ColumnHeader "Ultima modifica" [focusable]
 ColumnHeader "Tipo" [focusable]

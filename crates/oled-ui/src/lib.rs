@@ -8,6 +8,7 @@ pub mod tokens;
 
 pub(crate) mod a11y;
 pub(crate) mod anim;
+pub mod art; // colour art (folders, places, drives, file families, process tiles)
 pub mod command;
 pub mod cx;
 pub(crate) mod dispatch;

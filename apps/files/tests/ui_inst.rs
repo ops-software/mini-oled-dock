@@ -273,7 +273,7 @@ fn select_reuses_window_and_selects() {
     w.h.advance(1_000);
     w.pump();
     assert_eq!(w.location(), Location::Fs(wp(ROOT)));
-    assert!(w.has_label(" · 1 selected · 1.17 KB"), "{}", w.dump());
+    assert!(w.has_label("1 selected, 1.17 KB"), "{}", w.dump());
     assert_eq!(w.shared.loop_requests.borrow().last(), Some(&LoopReq::Show { win: 1, how: Show::Front }));
 }
 

@@ -1,0 +1,47 @@
+TabList
+  Tab "slow" [focusable, selected, busy]
+    Button "Close tab"
+  Button "New tab" [focusable]
+Button "Back · Alt+←" [disabled]
+Button "Forward · Alt+→" [disabled]
+Button "Up to made-up · Alt+↑" [focusable]
+SearchInput "Search this folder" [focusable] ""
+Toolbar "Path"
+  Link "C:" [focusable]
+  Button "Subfolders"
+  Link "made-up" [focusable]
+  Button "Subfolders"
+  Link "slow" [focusable]
+  Button "Subfolders"
+  Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [disabled]
+  Button "Copy" [disabled]
+  Button "Paste" [disabled]
+  Button "Rename" [disabled]
+  Button "Delete" [disabled]
+  Button "Sort" [focusable, expandable]
+  Button "View" [focusable, expandable]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable]
+Tree
+  TreeItem "Home" [focusable] level 1
+  Label "This PC"
+  TreeItem "System (C:)" [focusable, expandable] level 1
+  TreeItem "Data (D:)" [focusable, expandable] level 1
+  Label "Network"
+  TreeItem "Share (Z:)" [focusable, expandable] level 1
+  TreeItem "Network" [focusable] level 1
+  TreeItem "Recycle Bin" [focusable] level 1
+Splitter "Resize panes" [focusable] 24.88889%
+ColumnHeader "Name" [focusable]
+ColumnHeader "Date modified" [focusable]
+ColumnHeader "Type" [focusable]
+ColumnHeader "Size" [focusable]
+Table "Name" [focusable] 0 of 0
+Label "Loading…"
+ProgressIndicator
+Label "384 GB free of 1.81 TB"
+Label "System (C:)"
+Label "0 items"

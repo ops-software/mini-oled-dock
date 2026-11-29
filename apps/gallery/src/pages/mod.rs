@@ -1,9 +1,11 @@
 //! The gallery's pages (P2-kit K0.2): the registry, complete in K0.2; one file per page, filled by its owner (adding a
 //! page edits only its own file). A page that returns None is not ready and is skipped.
 
+pub mod art;
 pub mod buttons;
 pub mod caption;
 pub mod charts;
+pub mod click_states;
 pub mod dialogs;
 pub mod fields;
 pub mod glyphs;
@@ -49,7 +51,7 @@ pub struct FocusRow(pub usize);
 pub type PageFn = fn(UiLang) -> Option<Page>;
 
 /// Every page, in the order of the index.
-pub const REGISTRY: [(&str, PageFn); 24] = [
+pub const REGISTRY: [(&str, PageFn); 26] = [
     ("buttons", buttons::page),
     ("glyphs", glyphs::page),
     ("settings_like", settings_like::page),
@@ -74,6 +76,8 @@ pub const REGISTRY: [(&str, PageFn); 24] = [
     ("caption", caption::page),
     ("charts", charts::page),
     ("properties", properties::page),
+    ("art", art::page),
+    ("click_states", click_states::page),
 ];
 
 /// The ready pages in `lang`.

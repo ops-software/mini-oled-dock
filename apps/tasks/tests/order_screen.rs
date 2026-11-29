@@ -84,11 +84,11 @@ fn the_hold_ends_by_its_timer() {
     r.h.advance(100);
     let p = r.row_point(1);
     r.h.hover(p);
-    assert!(r.h.screen().header().held(), "the pointer moved in the list");
+    assert!(r.h.screen().chrome().held(), "the pointer moved in the list");
     r.h.advance(3000);
-    assert!(r.h.screen().header().held(), "3 s after the move, 600 ms to go");
+    assert!(r.h.screen().chrome().held(), "3 s after the move, 600 ms to go");
     r.h.advance(700);
-    assert!(!r.h.screen().header().held(), "released by the timer, with no other input");
+    assert!(!r.h.screen().chrome().held(), "released by the timer, with no other input");
     r.h.assert_named();
 }
 
@@ -251,7 +251,7 @@ fn a_focused_row_that_jumps_does_not_fool_the_click_guard() {
     let mid = PointL { x: (t.viewport().l + t.viewport().r) / 2, y: (t.viewport().t + t.viewport().b) / 2 };
     for _ in 0..40 {
         let t = r.h.screen().table();
-        if t.row_rect(row).is_some() && t.row_rect(row + 2).is_some() {
+        if t.row_rect(row - 1).is_some() && t.row_rect(row + 2).is_some() {
             break;
         }
         r.h.wheel(mid, -1.0);
@@ -262,8 +262,16 @@ fn a_focused_row_that_jumps_does_not_fool_the_click_guard() {
     let at = r.row_point(row);
     r.h.click(at);
     assert_eq!(*r.h.screen().table().selection(), Selection::Single(key));
-    let rest = r.row_point(row + 2);
+    // The row above it: when the focused row rises past it, the view keeps the focused row where it was and what is
+    // under the pointer changes.
+    let rest = r.row_point(row - 1);
     r.h.hover(rest);
+    let under = |r: &Rig| {
+        let t = r.h.screen().table();
+        let p = oled_ui::geom::PointP { x: rest.x, y: rest.y };
+        t.visible_rows().find(|&w| t.row_rect(w).is_some_and(|q| q.contains(p))).map(|w| t.model().rows[w].key)
+    };
+    let under_before = under(&r);
     let before = r.order();
     let mut moved = false;
     for step in 0..150 {
@@ -278,11 +286,15 @@ fn a_focused_row_that_jumps_does_not_fool_the_click_guard() {
     }
     assert!(moved, "the focused row never rose");
     r.h.advance(100);
+    let under_after = under(&r);
     r.h.click(rest);
+    // A click on another row than the one the pointer moved onto is dropped, whatever the scroll put under the
+    // pointer; one on the same row is the user's.
+    let want = if under_after == under_before { under_after.unwrap() } else { key };
     assert_eq!(
         *r.h.screen().table().selection(),
-        Selection::Single(key),
-        "the click 100 ms after the jump is dropped, whatever the scroll put under the pointer"
+        Selection::Single(want),
+        "the click 100 ms after the jump is dropped when the row under the pointer changed"
     );
     r.h.assert_named();
 }
@@ -292,15 +304,16 @@ fn picking_a_menu_item_ends_the_hold_like_closing_the_menu() {
     let mut r = rig(12);
     r.h.advance(100);
     r.h.key("F10");
-    assert_eq!(r.h.menus().len(), 1, "the More menu is open");
-    assert!(r.h.screen().header().held(), "an open menu holds the order");
-    // The third item, "Always on top": the first two (Refresh speed, Density) are submenus.
+    assert_eq!(r.h.menus().len(), 1, "the Settings menu is open");
+    assert!(r.h.screen().chrome().held(), "an open menu holds the order");
+    // The fourth item, "Always on top": the first three (Refresh speed, Density, Resource strip) are submenus.
+    r.h.key("Down");
     r.h.key("Down");
     r.h.key("Down");
     r.h.key("Down");
     r.h.key("Enter");
     r.h.advance(700);
-    assert!(!r.h.screen().header().held(), "the pick ended the menu");
+    assert!(!r.h.screen().chrome().held(), "the pick ended the menu");
     let before = r.order();
     let mut moved = false;
     for step in 0..120 {
@@ -335,7 +348,7 @@ fn a_dropped_press_released_elsewhere_does_not_eat_the_next_click() {
     }
     assert_ne!(r.order(), before, "the rows never moved under the pointer");
     r.h.advance(100);
-    let more = r.h.screen().chrome().more_rect();
+    let more = r.h.screen().chrome().settings_rect();
     let at = PointL { x: (more.l + more.r) / 2, y: (more.t + more.b) / 2 };
     // The press is dropped by the guard; its release is elsewhere, on the More button: no Click is made.
     r.h.drag(p, at);
@@ -351,9 +364,9 @@ fn losing_the_activation_while_ctrl_is_down_lets_the_order_go() {
     let mut r = rig(0);
     r.h.advance(100);
     r.h.key("Ctrl+A");
-    assert!(r.h.screen().header().held(), "Ctrl is down");
+    assert!(r.h.screen().chrome().held(), "Ctrl is down");
     r.h.set_active(false);
     r.h.advance(700);
-    assert!(!r.h.screen().header().held(), "the key-up went to another window");
+    assert!(!r.h.screen().chrome().held(), "the key-up went to another window");
     r.h.assert_named();
 }

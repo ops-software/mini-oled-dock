@@ -7,7 +7,8 @@ use oled_sysmon::ProcKey;
 use oled_ui::model::{Align, RowKey};
 use oled_ui::text::Trim;
 use oled_ui::theme::TypeRole;
-use oled_ui::{CommandId, EventCx, PaintCx, RectP};
+use oled_ui::widgets::{Button, ButtonKind};
+use oled_ui::{CommandId, Event, EventCx, LayoutCx, PaintCx, RectP, Widget, WidgetId};
 
 use super::chrome::Chrome;
 use super::rows::{Decor, RowEntry, RowKind};
@@ -72,6 +73,9 @@ pub struct Matcher {
     /// Scratch of the filter.
     index: HashMap<RowKey, usize>,
     keep: Vec<bool>,
+    /// The empty state: its two lines' rects and the button, while the list is empty under a query.
+    empty: Option<(RectP, RectP)>,
+    clear_button: Option<Button>,
 }
 
 impl Matcher {
@@ -286,21 +290,51 @@ pub fn on_list_text(cx: &mut EventCx, m: &mut Matcher, chrome: &mut Chrome, c: c
     }
 }
 
-/// "Nothing matches" over the empty list. T5.3.
-pub fn paint_empty(m: &Matcher, cx: &mut PaintCx, viewport: RectP) {
+/// The empty list under a query: its three texts and the button that clears the search.
+pub const CLEAR: WidgetId = WidgetId(9);
+
+/// Where the empty state's lines sit: the block is centred in the list at a third of its height.
+fn empty_lines(cx: &LayoutCx, viewport: RectP) -> (RectP, RectP, RectP) {
+    let top = viewport.t + viewport.h() / 3;
+    let (h1, h2, hb) = (cx.px(18), cx.px(16), cx.px(32));
+    let first = RectP { l: viewport.l, t: top, r: viewport.r, b: top + h1 };
+    let second = RectP { l: viewport.l, t: first.b + cx.px(4), r: viewport.r, b: first.b + cx.px(4) + h2 };
+    let button = RectP { l: viewport.l, t: second.b + cx.px(12), r: viewport.r, b: second.b + cx.px(12) + hb };
+    (first, second, button)
+}
+
+/// Lays out the button of the empty state while the list is empty under a query; drops it otherwise.
+pub fn layout_empty(m: &mut Matcher, cx: &mut LayoutCx, viewport: RectP, shown: bool) {
+    if !shown || viewport.is_empty() {
+        m.clear_button = None;
+        m.empty = None;
+        return;
+    }
+    let lang = cx.lang();
+    if m.clear_button.is_none() {
+        m.clear_button = Some(Button::new(CLEAR, t(lang, k::TASKS_SEARCH_CLEAR), ButtonKind::Dialog));
+    }
+    let (first, second, slot) = empty_lines(cx, viewport);
+    m.empty = Some((first, second));
+    if let Some(b) = m.clear_button.as_mut() {
+        let w = b.preferred(cx).w;
+        let l = slot.l + (slot.w() - w) / 2;
+        b.layout(cx, RectP { l, r: l + w, ..slot });
+    }
+}
+
+/// The empty state: "No process matches «q»", what a search looks at, and the button (T5.3).
+pub fn paint_empty(m: &Matcher, cx: &mut PaintCx) {
+    let Some((first, second)) = m.empty else { return };
     let lang = cx.lang();
     let line = oled_sys::i18n::subst(&t(lang, k::TASKS_SEARCH_NONE), &[("q", m.query.trim())]);
     let hint = t(lang, k::TASKS_SEARCH_NONE_HINT);
-    let (secondary, tertiary) = {
+    let (primary, secondary) = {
         let c = &cx.tokens().color;
-        (c.fg_secondary, c.fg_tertiary)
+        (c.fg_primary, c.fg_secondary)
     };
-    let mid = viewport.t + viewport.h() / 2;
-    let (h1, h2) = (cx.px(24), cx.px(20));
-    let first = RectP { l: viewport.l, t: mid - h1, r: viewport.r, b: mid };
-    let second = RectP { l: viewport.l, t: mid + cx.px(2), r: viewport.r, b: mid + cx.px(2) + h2 };
     for (text, role, rect, ink) in
-        [(line.as_str(), TypeRole::Body, first, secondary), (&*hint, TypeRole::Caption, second, tertiary)]
+        [(line.as_str(), TypeRole::BodyStrong, first, primary), (&*hint, TypeRole::Caption, second, secondary)]
     {
         // The width is learnt by drawing once where nothing shows, then the line is drawn centred.
         let mut width = 0;
@@ -308,6 +342,20 @@ pub fn paint_empty(m: &Matcher, cx: &mut PaintCx, viewport: RectP) {
         let l = rect.l + ((rect.w() - width) / 2).max(0);
         cx.text_in(text, role, RectP { l, ..rect }, Align::Start, Trim::End, ink);
     }
+    if let Some(b) = &m.clear_button {
+        b.paint(cx);
+    }
+}
+
+/// The empty state's button: the search is cleared (as Esc does). true when it was clicked.
+pub fn on_clear_event(m: &mut Matcher, cx: &mut EventCx, ev: &Event) -> bool {
+    m.clear_button.as_mut().and_then(|b| b.event(cx, ev)).is_some()
+}
+
+/// The search is cleared, from the empty state's button; the screen filters again.
+pub fn clear(cx: &mut EventCx, m: &mut Matcher, chrome: &mut Chrome) {
+    m.set_query("");
+    chrome.clear_field(cx);
 }
 
 /// FIND: the field takes the focus with its text selected. T5.3.

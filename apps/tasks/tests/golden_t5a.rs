@@ -1,4 +1,4 @@
-//! T5a's scenes: the toolbar, the search, their goldens (the CI runner's base set, or the local one for looking) and the
+//! T5a's scenes: the frame's tab stops, the search, their goldens (the CI runner's base set, or the local one for looking) and the
 //! pure tests over scene frames.
 
 use std::path::{Path, PathBuf};
@@ -13,13 +13,13 @@ use tasks::app::exec::RecordingExecutor;
 use tasks::app::launch::RecordingLauncher;
 use tasks::model::view::Section;
 use tasks::ui::chrome::SEARCH;
+use tasks::ui::rail::{RAIL, RAIL_TOGGLE_BUTTON};
 use tasks::ui::rows::{RowEntry, RowKind};
 use tasks::ui::scene::{self, Scene};
-use tasks::ui::screen::{TasksScreen, CHROME, TABLE};
+use tasks::ui::screen::{TasksScreen, TABLE};
 
-const SCENES: [&str; 5] =
-    ["t5a_toolbar", "t5a_toolbar_focus", "t5a_toolbar_hover_more", "t5a_search_hits", "t5a_no_match"];
-// t5a_esc_cascade carries no picture of its own: a notice and the toolbar, both golden elsewhere.
+const SCENES: [&str; 2] = ["t5a_search_hits", "t5a_no_match"];
+// t5a_esc_cascade carries no picture of its own: a notice and the frame, both golden elsewhere.
 
 fn load(name: &str) -> Scene {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes").join(format!("{name}.json"));
@@ -91,35 +91,34 @@ fn golden_every_scene_matches() {
     }
 }
 
-// ---- the toolbar
+// ---- the frame's tab stops
 
 #[test]
-fn toolbar_one_tab_stop() {
-    let mut h = open("t5a_toolbar");
+fn frame_tab_stops() {
+    let mut h = open("frame_rail");
     focus_table(&mut h);
-    // One full turn of Tab: the toolbar's buttons and tab are one stop, the field another.
+    // One full turn of Tab: the bar's button and its entries, the field, the view control and the pause button are stops.
     let mut owners = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..12 {
         h.key("Tab");
         owners.push(h.focused().map(|n| n.owner()));
     }
-    let in_toolbar = owners.iter().filter(|o| **o == Some(CHROME)).count();
-    assert!((1..=2).contains(&in_toolbar), "the tab and the button share one stop: {owners:?}");
     assert!(owners.contains(&Some(SEARCH)), "the field is a stop of its own: {owners:?}");
-    // Roving: Left and Right move inside the toolbar, from the tab to the More button.
+    assert!(owners.contains(&Some(RAIL)), "the bar's entries are a stop: {owners:?}");
+    // Shift+Tab leaves the field for the bar.
     h.key("Ctrl+F").key("Shift+Tab");
-    assert_eq!(h.focused().map(|n| n.owner()), Some(CHROME), "Shift+Tab leaves the field for the toolbar");
-    h.key("Right");
     let at = h.focused().expect("a focus");
-    assert_eq!(at.owner(), CHROME);
-    h.key("Left");
+    assert!(at.owner() == RAIL || at.owner() == RAIL_TOGGLE_BUTTON, "Shift+Tab leaves the field for the bar: {at:?}");
+    // Roving: Down moves between the entries of the bar, from the page to Settings.
+    assert_eq!(at.owner(), RAIL, "the bar's entries are one stop, the current page");
+    h.key("Down");
     assert_ne!(h.focused(), Some(at), "roving moved");
     h.assert_named();
 }
 
 #[test]
 fn status_switches_to_count() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     assert_eq!(h.screen().chrome().counted(), None);
     assert!(h.screen().chrome().status().is_some(), "the sampler's words stand while nothing is searched");
     h.key("Ctrl+F").type_text("orbit");
@@ -130,18 +129,18 @@ fn status_switches_to_count() {
 }
 
 #[test]
-fn more_button_is_where_the_menu_anchors() {
-    let mut h = open("t5a_toolbar");
-    let more = h.screen().chrome().more_rect();
-    h.click(PointL { x: (more.l + more.r) / 2, y: (more.t + more.b) / 2 });
-    assert_eq!(h.menus().len(), 1, "a click on the computed place opens the More menu");
+fn settings_entry_is_where_the_menu_anchors() {
+    let mut h = open("frame_rail");
+    let at = h.screen().chrome().settings_rect();
+    h.click(PointL { x: (at.l + at.r) / 2, y: (at.t + at.b) / 2 });
+    assert_eq!(h.menus().len(), 1, "a click on the Settings entry opens its menu");
 }
 
 // ---- the search
 
 #[test]
 fn printable_key_starts_search() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     let all = rows(&h).len();
     focus_table(&mut h);
     h.type_text("o");
@@ -155,7 +154,7 @@ fn printable_key_starts_search() {
 
 #[test]
 fn slash_starts_search_without_inserting() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     focus_table(&mut h);
     h.type_text("/");
     assert_eq!(h.focused(), Some(NodeId::new(SEARCH, 0)));
@@ -181,7 +180,7 @@ fn esc_clears_then_cascades() {
 
 #[test]
 fn search_hits_open_the_group() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     h.key("Ctrl+F").type_text("orbit");
     let mut found = pids(&h);
     found.sort_unstable();
@@ -200,7 +199,7 @@ fn search_hits_open_the_group() {
 
 #[test]
 fn group_through_child() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     // Only one process of the group answers: the group stays, open, with that one member.
     h.key("Ctrl+F").type_text("2110");
     let kinds: Vec<RowKind> = rows(&h).iter().map(|r| r.kind).collect();
@@ -214,7 +213,7 @@ fn group_through_child() {
 
 #[test]
 fn services_and_publishers_are_searched() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     // The display name of a hosted service finds its host, in Part of Windows, which opens for the search.
     h.key("Ctrl+F").type_text("endpoint builder");
     assert_eq!(pids(&h), [800]);
@@ -223,7 +222,7 @@ fn services_and_publishers_are_searched() {
 
 #[test]
 fn tree_keeps_ancestors() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     h.key("Ctrl+T");
     h.key("Ctrl+F").type_text("2110");
     assert_eq!(pids(&h), [0, 1000, 2000, 2100, 2110], "the chain of parents stays above the match");
@@ -241,7 +240,7 @@ fn no_match_leaves_an_empty_table() {
 
 #[test]
 fn query_applies_in_every_mode_and_ends_cleanly() {
-    let mut h = open("t5a_toolbar");
+    let mut h = open("frame_rail");
     for chord in ["Ctrl+L", "Ctrl+T", "Ctrl+G"] {
         h.key(chord);
         let whole = rows(&h).len();

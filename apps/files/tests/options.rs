@@ -24,7 +24,7 @@ fn defaults_without_a_file() {
     assert_eq!(*o, FilesOptions::default());
     assert!(o.show_extensions && o.sidebar_visible && o.downloads_by_date);
     assert!(!o.sizes_like_explorer && !o.full_dates && !o.hidden_items && !o.protected_system && !o.compact);
-    assert_eq!((o.sidebar_width, o.new_tab.as_str()), (200, "home"));
+    assert_eq!((o.sidebar_width, o.new_tab.as_str()), (224, "home"));
     assert!(o.columns.is_empty() && o.pins.is_empty() && !o.pins_imported);
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text, FilesOptions::default().to_template());

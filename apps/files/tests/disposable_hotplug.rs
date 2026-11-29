@@ -70,6 +70,8 @@ fn shows(shared: &Shared, letter: char) -> bool {
         expanded: &expanded,
         children: &children,
         busy: None,
+        art: &files_engine::icons::ArtBook::empty(),
+        known: &shared.known.borrow(),
     });
     let want = format!("{letter}:");
     built.items.iter().any(|i| i.label.ends_with(&want) || i.label.ends_with(&format!("({want})")))

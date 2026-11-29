@@ -1,5 +1,6 @@
 //! The data one sampler tick produces. Real: the samplers fill it, the window reads it.
 use crate::engine::need::NeedSet;
+use crate::engine::sysinfo::SysExtra;
 use crate::model::classify::PathMap;
 use crate::model::verdict::SysState;
 use oled_sysmon::cpu::CpuDelta;
@@ -70,10 +71,17 @@ pub struct Frame {
     /// error: the snapshot failed; such a frame carries no procs (take, TQ4).
     pub error: Option<SysmonError>,
     pub tick_us: u32,
+    /// Disks, adapters and processor facts from the system thread; None while no need asks for them. The result is
+    /// the thread's latest, one tick old at most.
+    pub sys_extra: Option<Arc<SysExtra>>,
 }
 
 pub trait Sampler: Send {
     fn need(&self) -> crate::engine::need::Need;
+    /// Whether this sampler runs for the need set (default: its own need is in it).
+    fn wanted(&self, need: NeedSet) -> bool {
+        need.has(self.need())
+    }
     fn sample(&mut self, now_us: u64, out: &mut Frame) -> Result<(), SysmonError>;
 }
 

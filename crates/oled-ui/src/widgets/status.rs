@@ -32,6 +32,11 @@ const BAR_W: i32 = 2;
 const PAD: i32 = 12;
 const ACTION_GAP: i32 = 12;
 const ACTION_PAD: i32 = 8;
+/// The click look: the side padding, the separator's size and the room either side of it (logical px).
+const CLICK_PAD: i32 = 16;
+const SEP_W: i32 = 1;
+const SEP_H: i32 = 14;
+const SEP_GAP: i32 = 12;
 const SEPARATOR: &str = " \u{b7} "; // lint: not UI
 
 /// The status line at the bottom of a window.
@@ -41,11 +46,24 @@ pub struct StatusLine {
     notice: Option<Notice>,
     rect: RectP,
     action_rect: RectP,
+    click: bool,
 }
 
 impl StatusLine {
     pub fn new(id: WidgetId) -> StatusLine {
-        StatusLine { id, items: Vec::new(), notice: None, rect: RectP::EMPTY, action_rect: RectP::EMPTY }
+        StatusLine { id, items: Vec::new(), notice: None, rect: RectP::EMPTY, action_rect: RectP::EMPTY, click: false }
+    }
+
+    /// The line in the click-language look (spec 5.2 and 3.9): 16 px of padding either side and the items parted by a
+    /// 1 x 14 rule with 12 px each side instead of a dot. The notice is the same in both looks.
+    pub fn with_click_look(mut self) -> StatusLine {
+        self.click = true;
+        self
+    }
+
+    /// Switches the click-language look on or off.
+    pub fn set_click_look(&mut self, on: bool) {
+        self.click = on;
     }
 
     pub fn set_items(&mut self, items: Vec<(Text, FgRole)>) {
@@ -143,10 +161,15 @@ impl Widget for StatusLine {
             }
             return;
         }
+        let pad = if self.click { cx.px(CLICK_PAD) } else { pad };
         let mut x = r.l + pad;
         let font_role = TypeRole::Caption;
         for (i, (text, role)) in self.items.iter().enumerate() {
-            if i > 0 {
+            if self.click && i > 0 {
+                let (gap, w, h) = (cx.px(SEP_GAP), cx.px(SEP_W).max(1), cx.px(SEP_H));
+                cx.fill(RectP::wh(x + gap, r.t + (r.h() - h) / 2, w, h), 0, c.rim_control);
+                x += 2 * gap + w;
+            } else if i > 0 {
                 x += cx.text_in(SEPARATOR, font_role, RectP { l: x, ..r }, Align::Start, Trim::None, c.fg_tertiary);
             }
             let ink = fg_ink(*role, cx.tokens());

@@ -14,6 +14,7 @@ use files_engine::fakes::{self, Fakes, FT_2026_11_21};
 use files_engine::format::Fmt;
 use files_engine::host::TestHooks;
 use files_engine::listing::WidePath;
+use files_engine::ops::classify::Recyclability;
 use files_engine::ops::consts::RESTORE_FROM_BIN;
 use files_engine::ops_client::{OpsClient, OpsConfig, OpsError, OpsEvent, UndoRecord};
 use files_engine::services::OpsService;
@@ -21,7 +22,7 @@ use files_engine::session::Session;
 use files_engine::tr::{k, t};
 use files_engine::types::TypeNames;
 use files_engine::window::{FilesScreen, Shared, WinKind, WinRec};
-use oled_trust::frame::files::{ItemRef, Location, OpId};
+use oled_trust::frame::files::{Conflicts, ItemRef, Location, OpId};
 use oled_ui::harness::Harness;
 use oled_ui::{SizeL, Tokens, UiLang};
 
@@ -29,6 +30,12 @@ use oled_ui::{SizeL, Tokens, UiLang};
 struct RealOps(OpsClient);
 
 impl OpsService for RealOps {
+    fn copy(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError> {
+        self.0.copy(items, dest, Conflicts::AskSystem)
+    }
+    fn move_to(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError> {
+        self.0.move_to(items, dest, Conflicts::AskSystem)
+    }
     fn recycle(&self, items: &[ItemRef]) -> Result<OpId, OpsError> {
         self.0.recycle(items)
     }
@@ -109,6 +116,11 @@ fn window(data: &TempRoot, dir: &WidePath, name: &str, fence: &str) -> Run {
     Run { f, shared, h }
 }
 
+/// The system's classifier, the one the window runs on a Del, answers Yes for `item`.
+fn vouched(item: &WidePath) -> bool {
+    files_engine::ops_ui::system_facts(&[(item.clone(), 0)]).first().is_some_and(|(_, r)| *r == Recyclability::Yes)
+}
+
 impl Run {
     /// Pumps until the condition holds (the real helper answers on its own thread).
     fn until(&mut self, what: &str, mut ok: impl FnMut(&Run) -> bool) {
@@ -130,12 +142,23 @@ impl Run {
 fn disposable_del_flow_on_the_runner() {
     common::disposable();
     let data = TempRoot::new("disp_del_flow");
-    // A FAT32 volume and a share: no Recycle Bin the classifier can vouch for, so Del asks first. The item need not
+    // A FAT32 volume and a share: while the classifier cannot vouch for their bin, Del asks first. The item need not
     // exist: the classification reads the volume, never the file's content, and nothing is sent before the bar.
     for var in ["FILES_DISP_FAT", "FILES_DISP_UNC"] {
         let base = std::env::var(var).unwrap_or_else(|_| panic!("{var} is set by files-disposable.ps1 -Setup"));
         let dir = WidePath::parse(&base).unwrap();
         let item = dir.join(&"report-final-v2.pdf".encode_utf16().collect::<Vec<u16>>()).unwrap();
+        if var == "FILES_DISP_FAT" && vouched(&item) {
+            // A fixed FAT32 volume has a Recycle Bin of its own. Once this user's values for it are readable, the
+            // classifier the window uses vouches for it and Del recycles, as on NTFS: disposable_mutations proves that
+            // recycle and its restore on this volume. Nothing is sent here.
+            eprintln!(
+                "disposable_del_flow_on_the_runner: {var}: not applicable: the system's classifier vouches for this \
+                 volume's Recycle Bin (a fixed drive, this user's NukeOnDelete=0 and MaxCapacity readable, the bin \
+                 queryable), so Del recycles instead of opening the bar"
+            );
+            continue;
+        }
         let mut r = window(&data, &dir, "report-final-v2.pdf", &base);
         r.h.key("Del");
         r.until(&format!("{var}: the bar"), |r| bar::bar_of(r.h.screen()).is_open());

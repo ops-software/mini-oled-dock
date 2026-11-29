@@ -271,6 +271,7 @@ mod tests {
         right_top: (i32, i32),
         decimal: bool,
         engine: bool,
+        role: TypeRole,
     }
 
     struct Figures {
@@ -310,9 +311,9 @@ mod tests {
                 let at = PointP { x: f.right_top.0, y: f.right_top.1 };
                 let w = if f.engine {
                     let r = RectP::wh(at.x - 200, at.y, 200, 18);
-                    cx.text_in(f.s, TypeRole::Body, r, Align::End, Trim::None, ink)
+                    cx.text_in(f.s, f.role, r, Align::End, Trim::None, ink)
                 } else {
-                    cx.digits(f.s, at, TypeRole::Body, ink, ink, f.decimal)
+                    cx.digits(f.s, at, f.role, ink, ink, f.decimal)
                 };
                 self.widths.borrow_mut().push(w);
             }
@@ -340,7 +341,24 @@ mod tests {
     }
 
     fn fig(s: &'static str, y: i32, decimal: bool, engine: bool) -> Fig {
-        Fig { s, right_top: (230, y), decimal, engine }
+        Fig { s, right_top: (230, y), decimal, engine, role: TypeRole::Body }
+    }
+
+    #[test]
+    fn figure_digits_are_tabular_with_their_own_atlas() {
+        for dpi in [96, 192] {
+            let fig_role = |s: &'static str, y: i32| Fig { role: TypeRole::Figure, ..fig(s, y, false, false) };
+            let mut h = harness(
+                vec![fig("12", 4, false, false), fig_role("1111", 30), fig_role("0000", 60), fig_role("8888", 90)],
+                dpi,
+            );
+            h.render();
+            let w = h.screen().widths.borrow().clone();
+            assert!(w[1] > 0 && w[1] == w[2] && w[2] == w[3], "{dpi}: {w:?}");
+            // The Figure font is wider than the Body one: it has an atlas of its own.
+            assert!(w[1] > w[0] * 2, "{dpi}: {w:?}");
+            assert_eq!(h.screen().count.get(), 2, "{dpi}");
+        }
     }
 
     fn harness(figs: Vec<Fig>, dpi: u32) -> Harness<Figures> {

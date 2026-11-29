@@ -22,3 +22,19 @@ fn every_page_matches_its_goldens() {
         }
     }
 }
+
+/// The click-states board is part of the matrix, and its one accent cell shows the accent: the pixels of the focus rings
+/// and the selection bars are exactly #6CB6FF there, and nowhere on the default white board.
+#[test]
+fn the_click_states_board_has_its_accent_cell() {
+    let cells = preview::cells_for("click_states");
+    assert!(pages::REGISTRY.iter().any(|(n, _)| *n == "click_states"));
+    let accent = cells.iter().find(|c| c.name() == "en-144-ghiaccio").expect("the accent cell");
+    let plain = cells.iter().find(|c| c.name() == "en-144").expect("the default cell");
+    let count = |cell: &preview::Cell| {
+        let r = preview::render("click_states", cell).expect("the board renders");
+        r.image.px.iter().filter(|p| **p == 0xFF6C_B6FF).count()
+    };
+    assert_eq!(count(plain), 0, "white by default: no accent pixel");
+    assert!(count(accent) > 200, "the accent marks the focus rings and the selection bars");
+}

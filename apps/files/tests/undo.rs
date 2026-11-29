@@ -13,7 +13,7 @@ use files_engine::fakes::{self, Fakes, OpsCall, FT_2026_11_21};
 use files_engine::format::Fmt;
 use files_engine::listing::WidePath;
 use files_engine::ops::classify::{NoBin, Recyclability};
-use files_engine::ops_client::{OpsEvent, UndoRecord};
+use files_engine::ops_client::{OpsError, OpsEvent, UndoRecord};
 use files_engine::ops_ui::{self, MutReq};
 use files_engine::undo::{UndoEntry, UndoStack, UNDO_CAP};
 use files_engine::window::{FilesScreen, Shared, WinKind, WinRec};
@@ -327,7 +327,7 @@ fn redo_after_undo() {
     w.emit(done(2, None));
     w.pump();
     assert_eq!(w.redo_len(), 1);
-    assert_eq!(w.shared.undo.borrow().redo_label(UiLang::EN).as_deref(), Some("Redo"));
+    assert_eq!(w.shared.undo.borrow().redo_label(UiLang::EN).as_deref(), Some("Redo Rename"));
     w.key("Ctrl+Y");
     assert_eq!(w.calls().last(), Some(&OpsCall::Rename(w.path("a-notes.txt"), "b-notes.txt".into())));
     assert_eq!(w.redo_len(), 0);
@@ -401,8 +401,8 @@ fn redo_of_restore_classifies() {
 
 #[test]
 fn refused_redo_leaves_no_mark() {
-    // A redo whose bar requests the gate refuses (items outside the test roots): the next, unrelated operation is a
-    // new one again and clears the redo stack.
+    // A redo whose bar requests are refused (the helper refuses here; with real data off the gate refuses first, the
+    // items lying outside the test roots): the next, unrelated operation is a new one again and clears the redo stack.
     let mut w = in_root("undo_redo_refused");
     let (a, bin) = (wp(r"C:\made-up\elsewhere\a-notes.txt"), wp(r"C:\$Recycle.Bin\S-1-5-21-0\$R0002.txt"));
     let rec = UndoRecord {
@@ -419,11 +419,14 @@ fn refused_redo_leaves_no_mark() {
     w.key("Ctrl+Y");
     w.pump();
     assert!(bar::bar_of(&w.h.screen().0).is_open());
+    w.f.ops.set_fail(Some(OpsError::Refused(Refusal::Root)));
     w.key("Enter");
-    assert!(w.calls().is_empty(), "the gate refused: {:?}", w.calls());
+    w.f.ops.set_fail(None);
+    assert!(w.shared.ops.borrow().rows().is_empty(), "refused: {:?}", w.calls());
     assert_eq!(w.redo_len(), 1);
     w.h.send(Box::new(Op::Select(vec!["b-report-final-v2.pdf"])));
     w.key("Shift+Del");
+    w.key("Enter");
     assert!(matches!(w.calls().last(), Some(OpsCall::DeletePermanent(_))));
     assert_eq!(w.redo_len(), 0, "a new operation clears the redo stack");
 }
@@ -446,6 +449,7 @@ fn new_op_clears_redo() {
     // A delete is.
     w.h.send(Box::new(Op::Select(vec!["b-report-final-v2.pdf"])));
     w.key("Shift+Del");
+    w.key("Enter");
     assert!(matches!(w.calls().last(), Some(OpsCall::DeletePermanent(_))));
     assert_eq!(w.redo_len(), 0);
 }

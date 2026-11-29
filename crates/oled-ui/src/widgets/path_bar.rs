@@ -5,11 +5,13 @@
 //! space, or the app's Ctrl+L, Alt+D and F4 (it calls `begin_edit`), turn the line into a Path TextField with the whole
 //! path selected. One Tab stop with roving Left/Right/Home/End over the segments and Refresh.
 
+use std::rc::Rc;
+
 use super::paint::{lerp_ink, text_centered};
 use super::text_field::{FieldKind, FieldOut, TextField};
 use crate::cx::{Anchor, EventCx, LayoutCx, PaintCx};
 use crate::event::{A11yAction, Event, Key, MouseButton};
-use crate::geom::RectP;
+use crate::geom::{PointP, RectP};
 use crate::glyph::Glyph;
 use crate::model::Align;
 use crate::node::{Actions, Focusable, Node, NodeFlags, NodeId, Role, Text, WidgetId};
@@ -17,6 +19,7 @@ use crate::screen::Widget;
 use crate::strings::k;
 use crate::text::Trim;
 use crate::theme::{Ink, TypeRole};
+use crate::w3::IconBitmap;
 
 /// One segment of a path.
 pub struct PathSegment {
@@ -47,6 +50,13 @@ const CHEV_GLYPH: i32 = 12;
 const REFRESH: i32 = 24;
 const REFRESH_GLYPH: i32 = 16;
 const GAP: i32 = 4;
+/// The click look: a segment's and a chevron's height, the Refresh box (width, height), the room at the line's ends, the
+/// art before the first name and its gap to the name (logical px).
+const CLICK_SEG_H: i32 = 24;
+const CLICK_REFRESH_W: i32 = 28;
+const CLICK_END_PAD: i32 = 4;
+const CLICK_ART: i32 = 16;
+const CLICK_ART_GAP: i32 = 6;
 /// The gap between the line and the reason under it, and the room the reason takes (logical px).
 const REASON_GAP: i32 = 2;
 /// The segment text that stands for the folded levels.
@@ -109,6 +119,11 @@ pub struct PathBar {
     items: Vec<Item>,
     folded: usize,
     refresh: RectP,
+    /// The click-language look, and the art before the first segment's name (that look only).
+    click: bool,
+    art: Option<Rc<IconBitmap>>,
+    /// For galleries and goldens: a segment (and, with the flag, its chevron) painted as under the pointer.
+    look_hot: Option<(usize, bool)>,
 }
 
 impl PathBar {
@@ -127,7 +142,54 @@ impl PathBar {
             items: Vec::new(),
             folded: 0,
             refresh: RectP::EMPTY,
+            click: false,
+            art: None,
+            look_hot: None,
         }
+    }
+
+    /// The bar in the click-language look (spec 5.2 "Path segment" and "Path field"): a 32 px field with its own plate
+    /// and rim, 24 px segments and chevrons that take their plate on hover, the current folder without one, Refresh
+    /// inside at the right end, and the edit mode as a focused click field. The default look is unchanged.
+    pub fn with_click_look(mut self) -> PathBar {
+        self.click = true;
+        self
+    }
+
+    /// Switches the click-language look on or off.
+    pub fn set_click_look(&mut self, on: bool) {
+        self.click = on;
+    }
+
+    /// The field's line, in physical px, after the last layout.
+    pub fn line_rect(&self) -> RectP {
+        self.line
+    }
+
+    /// The plate of segment `i` (a segment folded away has none), in physical px, after the last layout.
+    pub fn segment_rect(&self, i: usize) -> Option<RectP> {
+        self.items.iter().find(|it| it.seg == Some(i)).map(|it| it.plate)
+    }
+
+    /// The chevron box after segment `i`, in physical px, after the last layout.
+    pub fn chevron_rect(&self, i: usize) -> Option<RectP> {
+        self.items.iter().find(|it| it.seg == Some(i)).map(|it| it.chev)
+    }
+
+    /// The Refresh box, in physical px, after the last layout.
+    pub fn refresh_rect(&self) -> RectP {
+        self.refresh
+    }
+
+    /// For galleries and goldens: paints segment `i` (or, with `true`, the chevron after it) as under the pointer.
+    pub fn preview_hot(&mut self, at: Option<(usize, bool)>) {
+        self.look_hot = at;
+    }
+
+    /// The art drawn before the first segment's name (the click look only; None takes it away). It is any art the app
+    /// composed, drawn at 16 logical px.
+    pub fn set_first_art(&mut self, art: Option<Rc<IconBitmap>>) {
+        self.art = art;
     }
 
     /// The bar with its path from the start (a screen builds its widgets before it has an EventCx).
@@ -331,11 +393,79 @@ impl PathBar {
     }
 }
 
+impl PathBar {
+    /// The line at rest in the click look: the field's plate and rim, the segments, the chevrons and Refresh.
+    fn paint_click(&self, cx: &mut PaintCx) {
+        let c = cx.tokens().color.clone();
+        let (radius, radius_xs) = (cx.px(cx.tokens().radius.s), cx.px(cx.tokens().radius.xs));
+        let one = cx.px(1).max(1);
+        let group = self.node(0);
+        let refresh = self.node(REFRESH_SLOT);
+        let hot = cx.hot(group)
+            || cx.hot(refresh)
+            || self.items.iter().any(|it| {
+                cx.hot(self.item_node(it)) || it.seg.is_some_and(|i| cx.hot(self.node(CHEV_BASE + i as u32)))
+            });
+        cx.fill(self.line, radius, c.fill_control);
+        cx.stroke(self.line, radius, one, if hot { c.rim_field_hot } else { c.rim_control });
+        // A target's plate: the hover fill fading in, the press fill while the pointer is down; no rim.
+        let plate = |cx: &mut PaintCx, id: NodeId, r: RectP, forced: bool| {
+            if cx.pressed(id) {
+                cx.fill(r, radius_xs, c.fill_press);
+            } else {
+                cx.fill(r, radius_xs, c.fill_hover.faded(if forced { 1.0 } else { cx.hover_t(id) }));
+            }
+        };
+        let last = self.segs.len().saturating_sub(1);
+        let ellipsis: Text = Text::Borrowed(ELLIPSIS);
+        let pad = cx.px(SEG_PAD);
+        for it in &self.items {
+            let id = self.item_node(it);
+            let current = it.seg == Some(last);
+            if !current {
+                plate(cx, id, it.plate, it.seg.is_some() && self.look_hot == it.seg.map(|i| (i, false)));
+            }
+            let (text, role, ink) = match it.seg {
+                Some(i) if current => (&self.segs[i].label, TypeRole::BodyStrong, c.fg_primary),
+                Some(i) => (&self.segs[i].label, TypeRole::Body, c.fg_secondary),
+                None => (&ellipsis, TypeRole::Body, c.fg_secondary),
+            };
+            let ink = if self.offline { c.accent_danger } else { ink };
+            let mut label = it.plate.inset(pad, 0);
+            if let (Some(0), Some(art)) = (it.seg, &self.art) {
+                let side = cx.px(CLICK_ART);
+                let at = PointP { x: label.l, y: it.plate.t + (it.plate.h() - side) / 2 };
+                cx.image(art, at, side, 255);
+                label.l += side + cx.px(CLICK_ART_GAP);
+                cx.text_in(text, role, label, Align::Start, Trim::End, ink);
+            } else {
+                text_centered(cx, text, role, label, ink);
+            }
+            if let Some(i) = it.seg {
+                plate(cx, self.node(CHEV_BASE + i as u32), it.chev, self.look_hot == Some((i, true)));
+            }
+            let g = cx.px(CHEV_GLYPH);
+            let gr = RectP::wh(it.chev.l + (it.chev.w() - g) / 2, it.chev.t + (it.chev.h() - g) / 2, g, g);
+            cx.glyph(gr, Glyph::LineChevronRight, c.fg_tertiary);
+            if cx.focused(id) {
+                cx.focus_ring(it.plate, radius_xs, false);
+            }
+        }
+        plate(cx, refresh, self.refresh, false);
+        let g = cx.px(REFRESH_GLYPH);
+        let r = self.refresh;
+        cx.glyph(RectP::wh(r.l + (r.w() - g) / 2, r.t + (r.h() - g) / 2, g, g), Glyph::NavRefresh, c.fg_secondary);
+        if cx.focused(refresh) {
+            cx.focus_ring(self.refresh, radius_xs, false);
+        }
+    }
+}
+
 impl Widget for PathBar {
     type Out = PathOut;
 
     fn layout(&mut self, cx: &mut LayoutCx, rect: RectP) {
-        let h = cx.px(cx.tokens().size.control_h).min(rect.h());
+        let h = cx.px(if self.click { cx.tokens().size.click_h } else { cx.tokens().size.control_h }).min(rect.h());
         let top = rect.t + (rect.h() - h) / 2;
         self.line = RectP { t: top, b: top + h, ..rect };
         let group = self.node(0);
@@ -343,6 +473,7 @@ impl Widget for PathBar {
         self.items.clear();
         self.folded = 0;
         if self.editing {
+            self.field.set_click_style(self.click);
             self.field.set_label(cx.lang().kit(k::KIT_PATH));
             self.field.layout(cx, self.line);
             return;
@@ -350,24 +481,34 @@ impl Widget for PathBar {
         let lang = cx.lang();
         let (pad, chev_w, gap) = (cx.px(SEG_PAD), cx.px(CHEV_HIT), cx.px(GAP));
         let side = cx.px(REFRESH);
+        let click = self.click;
+        let seg_h = if click { cx.px(CLICK_SEG_H).min(h) } else { h };
+        let seg_t = self.line.t + (h - seg_h) / 2;
+        let art_w = if click && self.art.is_some() { cx.px(CLICK_ART + CLICK_ART_GAP) } else { 0 };
         let n = self.segs.len();
         let last = n.saturating_sub(1);
         let mut widths = Vec::with_capacity(n);
         for (i, s) in self.segs.iter().enumerate() {
             let role = if i == last { TypeRole::BodyStrong } else { TypeRole::Body };
             let font = cx.font(role);
-            widths.push(cx.text().width(&s.label, font) + 2 * pad + chev_w);
+            let art = if i == 0 { art_w } else { 0 };
+            widths.push(cx.text().width(&s.label, font) + 2 * pad + chev_w + art);
         }
         let font = cx.font(TypeRole::Body);
         let ell = cx.text().width(ELLIPSIS, font) + 2 * pad + chev_w;
-        self.refresh = RectP::wh(self.line.r - side - cx.px(2), self.line.t + (h - side) / 2, side, side);
-        let left = self.line.l + cx.px(LEFT_PAD);
+        self.refresh = if click {
+            let (w, hh) = (cx.px(CLICK_REFRESH_W), seg_h);
+            RectP::wh(self.line.r - w - cx.px(CLICK_END_PAD), seg_t, w, hh)
+        } else {
+            RectP::wh(self.line.r - side - cx.px(2), self.line.t + (h - side) / 2, side, side)
+        };
+        let left = self.line.l + cx.px(if click { CLICK_END_PAD } else { LEFT_PAD });
         let avail = (self.refresh.l - gap - left).max(0);
         self.folded = fold_count(&widths, avail, ell);
         let mut x = left;
         let mut place = |seg: Option<usize>, w: i32, items: &mut Vec<Item>| {
-            let plate = RectP { l: x, r: x + w - chev_w, t: self.line.t, b: self.line.b };
-            let chev = RectP { l: x + w - chev_w, r: x + w, t: self.line.t, b: self.line.b };
+            let plate = RectP { l: x, r: x + w - chev_w, t: seg_t, b: seg_t + seg_h };
+            let chev = RectP { l: x + w - chev_w, r: x + w, t: seg_t, b: seg_t + seg_h };
             items.push(Item { seg, plate, chev });
             x += w;
         };
@@ -428,6 +569,8 @@ impl Widget for PathBar {
         let radius = cx.px(cx.tokens().radius.s);
         if self.editing {
             self.field.paint(cx);
+        } else if self.click {
+            self.paint_click(cx);
         } else {
             let last = self.segs.len().saturating_sub(1);
             let ellipsis: Text = Text::Borrowed(ELLIPSIS);

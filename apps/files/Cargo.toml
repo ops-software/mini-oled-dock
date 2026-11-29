@@ -1,6 +1,6 @@
 [package]
 name = "files"
-version = "1.8.1"
+version = "1.9.0"
 edition = "2021"
 rust-version = "1.87"
 description = "The files app of the suite: its engine roles (ops host, shell host) and, later, its window."
@@ -70,6 +70,11 @@ windows = { workspace = true, features = [
 windows-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+# The tests only (resolver 2 keeps these out of files.exe's build): the disposable tests place files on the clipboard
+# through the shell's data object and answer Windows' conflict dialog through UI Automation.
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Com_StructuredStorage", "Win32_UI_Accessibility"] }
 
 [build-dependencies]
 embed-manifest = "1.5.1"

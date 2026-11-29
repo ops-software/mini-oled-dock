@@ -3,3 +3,6 @@ ProgressIndicator 40%
 ProgressIndicator 100%
 ProgressIndicator
 ProgressIndicator
+ProgressIndicator 40%
+ProgressIndicator 95%
+ProgressIndicator 100%

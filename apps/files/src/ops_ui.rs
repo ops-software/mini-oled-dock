@@ -38,9 +38,12 @@ use crate::undo::{self, UndoEntry};
 use crate::window::{self, FilesScreen, Shared, WinKind};
 use crate::{bar, bg, names};
 
-/// A change the window asks for.
+/// A change the window asks for. Copy and Move are a paste into dest; a Move's clip is the clipboard's sequence number
+/// while it held the items (the move's end empties the clipboard when it still does).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MutReq {
+    Copy { items: Vec<WidePath>, dest: WidePath },
+    Move { items: Vec<WidePath>, dest: WidePath, clip: Option<u32> },
     Recycle(Vec<WidePath>),
     DeletePermanent(Vec<WidePath>),
     Rename { item: WidePath, to: String },
@@ -56,6 +59,9 @@ pub enum MutReq {
 fn paths_of(shared: &Shared, r: &MutReq) -> Option<Vec<WidePath>> {
     let joined = |dir: &WidePath, name: &str| dir.join(&name.encode_utf16().collect::<Vec<u16>>()).ok();
     Some(match r {
+        MutReq::Copy { items, dest } | MutReq::Move { items, dest, .. } => {
+            items.iter().chain(std::iter::once(dest)).cloned().collect()
+        }
         MutReq::Recycle(items) | MutReq::DeletePermanent(items) => items.clone(),
         MutReq::Rename { item, to } => vec![item.clone(), joined(&item.parent()?, to)?],
         MutReq::NewFolder { parent, name } => vec![parent.clone(), joined(parent, name)?],
@@ -74,8 +80,8 @@ fn item_refs(items: &[WidePath]) -> Vec<ItemRef> {
 }
 
 /// The gate, then the OpsService call. A destination that cannot be formed: the forbidden-name notice, nothing sent.
-/// Refused by the gate: the preview_gate notice, nothing sent. The host unavailable: host_lost with Retry. Refused by
-/// the host: its reason. Accepted: on_accepted, Some(op).
+/// Refused by the gate: the not-available notice with Open in File Explorer, nothing sent. The host unavailable:
+/// host_lost with Retry. Refused by the host: its reason (refusal_notice). Accepted: on_accepted, Some(op).
 pub fn request(s: &mut FilesScreen, cx: &mut EventCx, r: MutReq) -> Option<OpId> {
     let lang = cx.lang();
     let Some(paths) = paths_of(&s.shared, &r) else {
@@ -83,12 +89,15 @@ pub fn request(s: &mut FilesScreen, cx: &mut EventCx, r: MutReq) -> Option<OpId>
         return None;
     };
     let refs: Vec<&WidePath> = paths.iter().collect();
-    if !gate::may_mutate(&refs) {
-        status::notice(s, cx, Notice::new(t(k::FILES_OPS_PREVIEW_GATE, lang)));
+    let pasted = matches!(r, MutReq::Copy { .. } | MutReq::Move { .. });
+    if !gate::may_mutate(&refs) || (pasted && !s.shared.paste_live.get()) {
+        crate::menu::not_in_beta(s, cx);
         return None;
     }
     let ops = std::rc::Rc::clone(&s.shared.services.ops);
     let res = match &r {
+        MutReq::Copy { items, dest } => ops.copy(&item_refs(items), dest),
+        MutReq::Move { items, dest, .. } => ops.move_to(&item_refs(items), dest),
         MutReq::Recycle(items) => ops.recycle(&item_refs(items)),
         MutReq::DeletePermanent(items) => ops.delete_permanent(&item_refs(items)),
         MutReq::Rename { item, to } => ops.rename(item, to),
@@ -108,7 +117,8 @@ pub fn request(s: &mut FilesScreen, cx: &mut EventCx, r: MutReq) -> Option<OpId>
             None
         }
         Err(OpsError::Refused(why)) => {
-            status::notice(s, cx, Notice::new(refusal_text(&why, lang)));
+            let fmt = s.shared.fmt.borrow().clone();
+            status::notice(s, cx, refusal_notice(&why, "", 0, lang, &fmt));
             None
         }
     }
@@ -179,6 +189,10 @@ pub struct OpRow {
     /// The row to focus once this delete's removals arrive (SPEC-files 5.4.6), and whether they did.
     pub focus: Option<Box<[u8]>>,
     pub focus_due: bool,
+    /// A failed item's rights were short (rights_hr): its window was told once, with Open in File Explorer.
+    pub rights_noted: bool,
+    /// A move of the clipboard's files: the clipboard's sequence number then (taken once it is done).
+    pub clip: Option<u32>,
 }
 
 impl OpRow {
@@ -206,6 +220,8 @@ impl OpRow {
             redo: false,
             focus: None,
             focus_due: false,
+            rights_noted: false,
+            clip: None,
         }
     }
 
@@ -276,6 +292,11 @@ impl OpsModel {
     /// Operations asked for or running.
     pub fn running(&self) -> usize {
         self.rows.iter().filter(|r| r.state.running()).count()
+    }
+
+    /// A move of the clipboard's files of sequence number `seq` is asked for or running.
+    pub fn moving(&self, seq: u32) -> bool {
+        self.rows.iter().any(|r| r.state.running() && r.clip == Some(seq))
     }
 
     /// The items an operation was asked to change (none for an operation of an earlier process).
@@ -426,6 +447,11 @@ impl OpsModel {
     }
 }
 
+/// The undo kinds whose operation Redo can ask for again.
+fn redoable(k: UndoKind) -> bool {
+    !matches!(k, UndoKind::MoveBack | UndoKind::RecycleCopies)
+}
+
 /// The kind an undo record undoes.
 fn forward_kind(k: UndoKind) -> OpKind {
     match k {
@@ -447,6 +473,8 @@ pub fn on_accepted(s: &mut FilesScreen, cx: &mut EventCx, op: OpId, r: &MutReq) 
     let _ = cx;
     let shared = Rc::clone(&s.shared);
     let (kind, items, folder, name) = match r {
+        MutReq::Copy { items, dest } => (OpKind::Copy, items.clone(), Some(dest.clone()), None),
+        MutReq::Move { items, dest, .. } => (OpKind::Move, items.clone(), Some(dest.clone()), None),
         MutReq::Recycle(v) => (OpKind::Recycle, v.clone(), v.first().and_then(WidePath::parent), None),
         MutReq::DeletePermanent(v) => (OpKind::DeletePermanent, v.clone(), v.first().and_then(WidePath::parent), None),
         MutReq::Rename { item, to } => (OpKind::Rename, vec![item.clone()], item.parent(), Some(to.clone())),
@@ -483,6 +511,9 @@ pub fn on_accepted(s: &mut FilesScreen, cx: &mut EventCx, op: OpId, r: &MutReq) 
         row.focus = focus;
         if let MutReq::Undo(rec) = r {
             row.undo_of = Some(rec.clone());
+        }
+        if let MutReq::Move { clip, .. } = r {
+            row.clip = *clip;
         }
         m.rows.retain(|x| x.op != op);
         m.rows.push(row);
@@ -523,28 +554,63 @@ pub fn refusal_text(r: &Refusal, lang: UiLang) -> Text {
     refusal_text_with(r, "", 0, lang, &Fmt::fixed_en())
 }
 
-/// The text of a refusal with its detail (the name an undo found changed) and, for Replaced, the count the undo
-/// record carries. Undo refusals are shown as they are (F3.3); the rest map to the nearest text the table has.
+/// The text of a refusal with its detail (the name an undo found changed, the item or folder refused) and, for
+/// Replaced, the count the undo record carries. Undo refusals are shown as they are; a place the host never changes
+/// and rights the user lacks say so, with the name when there is one; the rest map to the nearest text the table has.
 pub fn refusal_text_with(r: &Refusal, detail: &str, replaced: u32, lang: UiLang, fmt: &Fmt) -> Text {
+    let named = |with: oled_sys::i18n::S, without: oled_sys::i18n::S| {
+        if detail.is_empty() {
+            t(without, lang)
+        } else {
+            tf(with, lang, &[("name", detail)])
+        }
+    };
     match r {
         Refusal::Replaced => tf(k::FILES_OPS_UNDO_REPLACED, lang, &[("n", &fmt.count(u64::from(replaced)))]),
         Refusal::Changed => tf(k::FILES_OPS_UNDO_CHANGED, lang, &[("name", detail)]),
         Refusal::NotEmpty => tf(k::FILES_OPS_UNDO_NOT_EMPTY, lang, &[("name", detail)]),
         Refusal::OutsideTestRoot => t(k::FILES_OPS_PREVIEW_GATE, lang),
         Refusal::BadName => t(k::FILES_RENAME_FORBIDDEN, lang),
-        Refusal::Root
-        | Refusal::BadPath
-        | Refusal::MixedParents
-        | Refusal::TooMany
-        | Refusal::Elevated
-        | Refusal::PauseUnsupported => t(k::FILES_MENU_NOT_IN_BETA, lang),
+        Refusal::Root => named(k::FILES_OPS_REFUSED_PLACE, k::FILES_OPS_REFUSED_PLACE_PLAIN),
+        Refusal::Elevated => named(k::FILES_OPS_REFUSED_RIGHTS, k::FILES_OPS_REFUSED_RIGHTS_PLAIN),
+        Refusal::BadPath | Refusal::MixedParents | Refusal::TooMany | Refusal::PauseUnsupported => {
+            t(k::FILES_MENU_NOT_IN_BETA, lang)
+        }
         Refusal::NoItems | Refusal::UnknownOp | Refusal::OpInUse => t(k::FILES_OPS_HOST_LOST, lang),
     }
 }
 
+/// A refusal as its notice: a place the host never changes and rights the user lacks offer Open in File Explorer
+/// (File Explorer can do it, or ask for an administrator's rights); any other refusal is its text alone.
+pub fn refusal_notice(r: &Refusal, detail: &str, replaced: u32, lang: UiLang, fmt: &Fmt) -> Notice {
+    let text = refusal_text_with(r, detail, replaced, lang, fmt);
+    let action = matches!(r, Refusal::Root | Refusal::Elevated)
+        .then(|| (t(k::FILES_ACTION_OPEN_EXPLORER_ARROW, lang), NoticeAct::OpenInExplorer));
+    Notice { action, ..Notice::new(text) }
+}
+
+/// The HRESULTs of an item the user's own rights could not change (access denied, an elevation the shell would ask
+/// for, a privilege not held).
+pub fn rights_hr(hr: i32) -> bool {
+    use windows::Win32::Foundation::{ERROR_ELEVATION_REQUIRED, ERROR_PRIVILEGE_NOT_HELD, E_ACCESSDENIED};
+    use windows::Win32::UI::Shell::{
+        COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_REQUIRES_ELEVATION,
+    };
+    [
+        E_ACCESSDENIED,
+        ERROR_ELEVATION_REQUIRED.to_hresult(),
+        ERROR_PRIVILEGE_NOT_HELD.to_hresult(),
+        COPYENGINE_E_REQUIRES_ELEVATION,
+        COPYENGINE_E_ACCESS_DENIED_SRC,
+        COPYENGINE_E_ACCESS_DENIED_DEST,
+    ]
+    .iter()
+    .any(|h| h.0 == hr)
+}
+
 fn render(p: &Pend, lang: UiLang, fmt: &Fmt) -> Notice {
     match p {
-        Pend::Refused { why, detail, replaced } => Notice::new(refusal_text_with(why, detail, *replaced, lang, fmt)),
+        Pend::Refused { why, detail, replaced } => refusal_notice(why, detail, *replaced, lang, fmt),
         Pend::HostLost => Notice::new(t(k::FILES_OPS_HOST_LOST, lang)),
         Pend::Pending { of, kind, done, total } => {
             let (done, total) = (fmt.count(u64::from(*done)), fmt.count(u64::from(*total)));
@@ -690,8 +756,16 @@ fn on_evt(shared: &Shared, e: OpEvt, active: u32) -> bool {
             OpEvt::ItemFailed { op, item, hr } => {
                 let Some(r) = m.row_mut(op) else { return false };
                 r.failed = r.failed.saturating_add(1);
+                // Rights the user lacks (a nested item of a permanent delete, under FOF_NOERRORUI): the window hears it
+                // once, with Open in File Explorer, which can ask an administrator.
+                let rights = rights_hr(hr) && !r.rights_noted;
+                r.rights_noted |= rights;
+                let (win, name) = (r.win, name_of(&item));
                 if r.failures.len() < FAILURES_KEPT {
                     r.failures.push((item, win_message(hr)));
+                }
+                if rights {
+                    m.notice(win, Pend::Refused { why: Refusal::Elevated, detail: name, replaced: 0 });
                 }
                 true
             }
@@ -710,7 +784,8 @@ fn on_evt(shared: &Shared, e: OpEvt, active: u32) -> bool {
                 }
                 r.done = r.total;
                 if result == OpResult::Done {
-                    redo = r.undo_of.clone().map(|rec| (op, rec));
+                    // Copies and moves are not done again (Redo has nothing for them): their undo pushes no redo.
+                    redo = r.undo_of.clone().filter(|rec| redoable(rec.kind)).map(|rec| (op, rec));
                 }
                 true
             }
@@ -776,11 +851,16 @@ pub fn on_fwd_ops(s: &mut FilesScreen, cx: &mut EventCx) {
     let now = cx.now_ms();
     let shared = Rc::clone(&s.shared);
     let fmt = shared.fmt.borrow().clone();
-    let (notices, acks, focus) = {
+    let (notices, acks, focus, clips) = {
         let mut m = shared.ops.borrow_mut();
         m.stamp(now);
         let notices = m.take_notices_in(s.win, cx.lang(), &fmt);
         let acks = m.take_acks(s.win);
+        // A paste of the clipboard's cut items that is done: the clipboard is emptied once (clip_files::paste_done).
+        let mut clips = Vec::new();
+        for r in m.rows.iter_mut().filter(|r| r.win == s.win && r.state == OpState::Done) {
+            clips.extend(r.clip.take());
+        }
         let mut focus = Vec::new();
         for r in m.rows.iter_mut().filter(|r| r.win == s.win && r.focus_due) {
             r.focus_due = false;
@@ -790,10 +870,13 @@ pub fn on_fwd_ops(s: &mut FilesScreen, cx: &mut EventCx) {
                 focus.push((folder, name));
             }
         }
-        (notices, acks, focus)
+        (notices, acks, focus, clips)
     };
     for n in notices {
         status::notice(s, cx, n);
+    }
+    for seq in clips {
+        crate::clip_files::paste_done(s, cx, seq);
     }
     for of in acks {
         shared.services.ops.ack_done(of);
@@ -1032,7 +1115,7 @@ pub fn f3_items(s: &FilesScreen, sel: &[WidePath]) -> Vec<MenuItem> {
     out
 }
 
-/// Recycle, DeletePermanent, Undo, Redo, OpsFlyout.
+/// Recycle (the classified Del flow), DeletePermanent (the bar), Undo, Redo, OpsFlyout.
 pub fn cmd(s: &mut FilesScreen, cx: &mut EventCx, c: Cmd) -> Reply {
     match c {
         Cmd::Recycle => {
@@ -1040,12 +1123,14 @@ pub fn cmd(s: &mut FilesScreen, cx: &mut EventCx, c: Cmd) -> Reply {
             delete_flow(s, cx, items)
         }
         Cmd::DeletePermanent => {
+            // Shift+Del and the menu's Delete permanently ask first: the bar, and only its fresh Enter (or its Delete
+            // button) sends DeletePermanent.
             let items = selected(s);
             if items.is_empty() {
                 return Reply::None;
             }
-            request(s, cx, MutReq::DeletePermanent(items));
-            Reply::Redraw
+            bar::ask_permanent(s, cx, items);
+            Reply::Relayout
         }
         Cmd::Undo => undo::undo(s, cx),
         Cmd::Redo => undo::redo(s, cx),
@@ -1078,22 +1163,43 @@ fn counted(n: u64, one: oled_sys::i18n::S, other: oled_sys::i18n::S, lang: UiLan
     }
 }
 
-/// What a running operation does: "Deleting 14 items", "Renaming notes.txt".
+/// The name of an operation's folder as the address row names it ("Download", "D:").
+fn folder_name(r: &OpRow, lang: UiLang) -> String {
+    let at = r.folder.clone().map(oled_trust::frame::files::Location::Fs);
+    at.map(|l| crate::toolbar::place_name(&l, lang)).unwrap_or_default()
+}
+
+/// A count and a folder's name in one of two keys (one item, more).
+fn counted_in(n: u64, one: oled_sys::i18n::S, other: oled_sys::i18n::S, name: &str, lang: UiLang, fmt: &Fmt) -> Text {
+    if n == 1 {
+        tf(one, lang, &[("name", name)])
+    } else {
+        tf(other, lang, &[("n", &fmt.count(n)), ("name", name)])
+    }
+}
+
+/// What a running operation does: "Deleting 14 items", "Renaming notes.txt", "Copying to Download: 3 items".
 pub fn what_text(r: &OpRow, lang: UiLang, fmt: &Fmt) -> Text {
     let n = r.count.max(r.items.len() as u64);
     let item_name = r.items.first().map(name_of).unwrap_or_default();
     match r.kind {
+        OpKind::Copy => {
+            counted_in(n, k::FILES_OPS_COPYING_ONE, k::FILES_OPS_COPYING_OTHER, &folder_name(r, lang), lang, fmt)
+        }
+        OpKind::Move => {
+            counted_in(n, k::FILES_OPS_MOVING_ONE, k::FILES_OPS_MOVING_OTHER, &folder_name(r, lang), lang, fmt)
+        }
         OpKind::Recycle => counted(n, k::FILES_OPS_RECYCLING_ONE, k::FILES_OPS_RECYCLING_OTHER, lang, fmt),
         OpKind::Rename => tf(k::FILES_OPS_RENAMING, lang, &[("name", &item_name)]),
         OpKind::NewFolder => tf(k::FILES_OPS_CREATING, lang, &[("name", r.name.as_deref().unwrap_or_default())]),
         OpKind::Undo => match r.undo_of.as_ref().map(|u| u.kind) {
             Some(UndoKind::RenameBack) => tf(k::FILES_OPS_RENAMING, lang, &[("name", &undo_to_name(r))]),
-            Some(UndoKind::RecycleNewFolder) => {
+            Some(UndoKind::RecycleNewFolder | UndoKind::RecycleCopies) => {
                 counted(n, k::FILES_OPS_RECYCLING_ONE, k::FILES_OPS_RECYCLING_OTHER, lang, fmt)
             }
             _ => counted(n, k::FILES_OPS_RESTORING_ONE, k::FILES_OPS_RESTORING_OTHER, lang, fmt),
         },
-        OpKind::DeletePermanent | OpKind::Copy | OpKind::Move | OpKind::Resume => {
+        OpKind::DeletePermanent | OpKind::Resume => {
             counted(n, k::FILES_OPS_DELETING_ONE, k::FILES_OPS_DELETING_OTHER, lang, fmt)
         }
     }
@@ -1104,10 +1210,18 @@ fn undo_to_name(r: &OpRow) -> String {
     r.undo_of.as_ref().and_then(|u| u.entries.first()).map(|e| name_of(&e.to)).unwrap_or_default()
 }
 
-/// What a finished operation did: "Deleted 14 items", "Renamed to b.txt".
+/// What a finished operation did: "Deleted 14 items", "Renamed to b.txt", "Copied 3 items to Download".
 pub fn done_text(r: &OpRow, lang: UiLang, fmt: &Fmt) -> Text {
     let n = r.count.max(r.items.len() as u64);
     match r.kind {
+        OpKind::Copy => {
+            let name = folder_name(r, lang);
+            counted_in(n, k::FILES_OPS_DONE_COPIED_ONE, k::FILES_OPS_DONE_COPIED_OTHER, &name, lang, fmt)
+        }
+        OpKind::Move => {
+            let name = folder_name(r, lang);
+            counted_in(n, k::FILES_OPS_DONE_MOVED_ONE, k::FILES_OPS_DONE_MOVED_OTHER, &name, lang, fmt)
+        }
         OpKind::Recycle => counted(n, k::FILES_OPS_DONE_RECYCLED_ONE, k::FILES_OPS_DONE_RECYCLED_OTHER, lang, fmt),
         OpKind::Rename => tf(k::FILES_OPS_DONE_RENAMED, lang, &[("name", r.name.as_deref().unwrap_or_default())]),
         OpKind::NewFolder => tf(k::FILES_OPS_DONE_CREATED, lang, &[("name", r.name.as_deref().unwrap_or_default())]),
@@ -1116,12 +1230,12 @@ pub fn done_text(r: &OpRow, lang: UiLang, fmt: &Fmt) -> Text {
                 let back = r.undo_of.as_ref().and_then(|u| u.entries.first()).map(|e| name_of(&e.from));
                 tf(k::FILES_OPS_DONE_RENAMED, lang, &[("name", &back.unwrap_or_default())])
             }
-            Some(UndoKind::RecycleNewFolder) => {
+            Some(UndoKind::RecycleNewFolder | UndoKind::RecycleCopies) => {
                 counted(n, k::FILES_OPS_DONE_RECYCLED_ONE, k::FILES_OPS_DONE_RECYCLED_OTHER, lang, fmt)
             }
             _ => tf(k::FILES_OPS_DONE_RESTORED_OTHER, lang, &[("n", &fmt.count(n))]),
         },
-        OpKind::DeletePermanent | OpKind::Copy | OpKind::Move | OpKind::Resume => {
+        OpKind::DeletePermanent | OpKind::Resume => {
             counted(n, k::FILES_OPS_DONE_DELETED_ONE, k::FILES_OPS_DONE_DELETED_OTHER, lang, fmt)
         }
     }
@@ -1181,7 +1295,13 @@ pub fn chip_text(m: &OpsModel, undo_top: Option<OpId>, now: u64, lang: UiLang, f
         [] => {}
         [one] => {
             let what = what_text(one, lang, fmt);
-            let text = tf(k::FILES_OPS_CHIP, lang, &[("what", &what), ("p", &p.to_string())]);
+            // A paste reads "Copying to Download: 3 items, 62 %".
+            let key = if matches!(one.kind, OpKind::Copy | OpKind::Move) {
+                k::FILES_OPS_CHIP_PASTE
+            } else {
+                k::FILES_OPS_CHIP
+            };
+            let text = tf(key, lang, &[("what", &what), ("p", &p.to_string())]);
             return Some(ChipText { text, failed: None, undo: None, attention: None, count: None });
         }
         many => {
@@ -1275,6 +1395,11 @@ impl Flyout {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The chip's backdrop (the chip and the margin that hides what runs under it), when a chip is shown.
+    pub fn chip_back(&self) -> Option<RectP> {
+        self.chip.text.as_ref().map(|_| self.chip.back)
     }
 
     /// The chip's rect and text as laid out.

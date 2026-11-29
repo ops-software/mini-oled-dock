@@ -44,6 +44,7 @@
   "module_size": 100,
   "background": "#000000",
   "bar_opacity": 70,
+  "accent": "#FFFFFF",
   "settings_window_size": [
     860,
     600

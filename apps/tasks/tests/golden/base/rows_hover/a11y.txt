@@ -1,0 +1,47 @@
+Button "Collapse to icons  Ctrl+B" [focusable]
+Tree
+  TreeItem "Processes" [focusable, selected] level 1
+  TreeItem "Performance" [focusable] level 1
+  TreeItem "Details" [focusable] level 1
+  TreeItem "Settings" [focusable] level 1
+SearchInput "Search processes" [focusable] ""
+Button "View: Grouped" [focusable, expandable]
+Button "Run new task" [focusable]
+Label "Processes"
+Link "Show the row" [focusable]
+Button "CPU, 18 %" [focusable]
+Button "Memory, 52 %, 16.6 of 32.0 GB" [focusable]
+Button "Disk, —" [focusable]
+Button "Network, —" [focusable]
+Toolbar "Commands for the selection"
+  Button "Close Orbit" [focusable]
+  Button "End task" [focusable]
+  Button "Efficiency mode" [focusable]
+  Button "Priority: Normal" [focusable, expandable]
+  Button "More" [focusable, expandable]
+ColumnHeader "Name" [focusable]
+ColumnHeader "Status" [focusable]
+ColumnHeader "CPU" [focusable]
+ColumnHeader "Memory" [focusable]
+ColumnHeader "I/O" [focusable]
+Table "Name" 4 of 17
+  Row "Apps, 5 items, expanded" [focusable, expandable, expanded] 1 of 17
+  Row "Ember (3), CPU 12.4 %, memory 1.80 GB, I/O 410 KB/s" [focusable, expandable] 2 of 17
+  Row "File Explorer, CPU 0.4 %, memory 210 MB, I/O 4.88 KB/s" [focusable] 3 of 17
+  Row "Orbit, CPU 0.8 %, memory 150 MB, I/O 1.95 KB/s" [focusable, selected] 4 of 17
+  Row "Prism, CPU 1.1 %, memory 210 MB, I/O 781 KB/s" [focusable] 5 of 17
+  Row "Quill, CPU 0 %, memory 214 MB, I/O 0" [focusable] 6 of 17
+  Row "Background, 2 items, expanded" [focusable, expandable, expanded] 7 of 17
+  Row "Helper, CPU 0.1 %, memory 14.0 MB, I/O 100 B/s" [focusable] 8 of 17
+  Row "Syncer, CPU 0.2 %, memory 60.0 MB, I/O 3.91 KB/s" [focusable] 9 of 17
+  Row "Part of Windows, 5 items, expanded" [focusable, expandable, expanded] 10 of 17
+  Row "Hardware and drivers, CPU 1.4 %" [focusable] 11 of 17
+  Row "dwm, CPU 1.2 %, memory 160 MB, I/O 1.95 KB/s" [focusable] 12 of 17
+  Row "Service host  Windows Audio, CPU 0.2 %, memory 48.0 MB, I/O 28.3 KB/s" [focusable] 13 of 17
+  Row "Service host  DHCP Client, CPU 0.3 %, memory 31.0 MB, I/O 1.17 KB/s" [focusable] 14 of 17
+  Row "services, CPU 0.1 %, memory 9.00 MB, I/O 300 B/s" [focusable] 15 of 17
+  Row "System, CPU 0.4 %, memory 205 KB, I/O 10.7 KB/s" [focusable] 16 of 17
+  Row "System Idle Process, CPU 40.0 %, memory 10.2 KB, I/O 0" [focusable] 17 of 17
+  Button "Close" [focusable]
+Button "Pause" [focusable]
+Status "14 processes · 120 threads · Refreshing every 1 s"

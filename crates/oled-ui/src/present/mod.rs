@@ -189,7 +189,7 @@ mod tests {
         let mut screen = Rows { commands: CommandTable::new() };
         let mut disp = Dispatcher::new();
         let mut res = Res::new(Box::new(GdiTextEngine::new().unwrap()));
-        let mut clip = FakeClipboard { text: None, files: false };
+        let mut clip = FakeClipboard::default();
         let client = RectP::wh(0, 0, 200, 360);
         disp.layout(&mut screen, env, &mut res, SizeP { w: 200, h: 360 });
         let centre = |i: i32| PointP { x: 100, y: 30 * i + 15 };

@@ -6,10 +6,13 @@ use std::sync::Arc;
 
 use files_engine::fakes::{self, FakeListing};
 use files_engine::format::{Fmt, LocalTime};
+use files_engine::icons::{ArtBook, ArtKey};
+use files_engine::knownfolders::{KnownFolders, KnownName};
 use files_engine::listing::{Anchor, Batch, Diff, EntryStore, Gen, RawEntry, SortKey, Visibility, WidePath};
 use files_engine::model::{id_of, key_of, ColKind, FilesTable, IconKey, Listing, ViewOpts};
 use files_engine::types::TypeNames;
 use files_engine::view::columns::{default_columns, sort_key};
+use oled_ui::art::{Art, Family};
 use oled_ui::model::{
     Align, Badge, CellKind, CellOut, ColId, FgRole, IconRef, KeySet, ListModel, Selection, SortDir, TableModel,
 };
@@ -91,7 +94,7 @@ fn cell_name_spans() {
     assert_eq!(f.text, "report-final-v2.pdf");
     assert_eq!(f.n_spans, 2);
     assert_eq!((f.spans[0].start, f.spans[0].end, f.spans[0].fg), (0, 15, FgRole::Primary));
-    assert_eq!((f.spans[1].start, f.spans[1].end, f.spans[1].fg), (15, 19, FgRole::Secondary));
+    assert_eq!((f.spans[1].start, f.spans[1].end, f.spans[1].fg), (15, 19, FgRole::Tertiary), "the extension is Ink 3");
     let d = cell(&t, "invoices.old", ColKind::Name);
     assert_eq!(d.text, "invoices.old");
     assert_eq!(d.n_spans, 1);
@@ -285,9 +288,9 @@ fn generation_changes_on_every_mutation() {
     moved(&t, &mut last, "set_lang");
     t.listing_mut().append(batch(&[]));
     moved(&t, &mut last, "listing_mut");
-    assert!(t.set_icon(IconKey::Folder, 2, Arc::from(vec![1u8; 16])));
+    assert!(t.set_icon(IconKey::Class(b"bin".to_vec().into()), 2, Arc::from(vec![1u8; 16])));
     moved(&t, &mut last, "a changed icon");
-    assert!(!t.set_icon(IconKey::Folder, 2, Arc::from(vec![1u8; 16])));
+    assert!(!t.set_icon(IconKey::Class(b"bin".to_vec().into()), 2, Arc::from(vec![1u8; 16])));
     assert_eq!(t.generation(), last, "the same icon again changes nothing");
     t.replace(Box::new(store(batch(&[("b.txt", ARCHIVE, 0, 1, 0)]))));
     moved(&t, &mut last, "replace");
@@ -310,25 +313,85 @@ fn key_round_trip() {
 }
 
 #[test]
-fn icons_come_from_the_tables_own_icon_table() {
-    let mut t = simple(&[("sub", DIR, 0, 0, 0), ("a.pdf", ARCHIVE, 0, 1, 0), ("b.txt", ARCHIVE, 0, 1, 0)]);
+fn icons_come_from_the_art_and_the_tables_own_icon_table() {
+    let rows = [
+        ("sub", DIR, 0, 0, 0),
+        ("a.pdf", ARCHIVE, 0, 1, 0),
+        ("b.txt", ARCHIVE, 0, 1, 0),
+        ("c.bin", ARCHIVE, 0, 1, 0),
+        ("readme", ARCHIVE, 0, 1, 0),
+        ("tool.exe", ARCHIVE, 0, 1, 0),
+    ];
+    let mut t = simple(&rows);
+    t.set_art(Rc::new(ArtBook::new(ArtKey { small: 16, large: 32, hc: None })));
     let icon = |t: &FilesTable, n: &str| cell(t, n, ColKind::Name).icon;
-    assert_eq!(icon(&t, "sub"), None, "nothing is filled yet");
+    let art = |t: &FilesTable, n: &str| t.art_of(row_of_name(t, n));
+    // Before any Windows icon every row draws its art at once.
+    for (name, want) in [
+        ("sub", Art::Folder),
+        ("a.pdf", Art::File(Family::Pdf)),
+        ("b.txt", Art::File(Family::Text)),
+        ("c.bin", Art::FileGeneric),
+        ("readme", Art::FileGeneric),
+        ("tool.exe", Art::Program),
+    ] {
+        assert_eq!(art(&t, name), Some(want), "{name}");
+        let bmp = t.icon(icon(&t, name).expect("never bare"), 16).expect("the art is drawn");
+        assert_eq!((bmp.width, bmp.height), (16, 16), "{name}: the book's size");
+    }
     let px = |v: u8| Arc::<[u8]>::from(vec![v, 0, 0, 255, v, 0, 0, 255, v, 0, 0, 255, v, 0, 0, 255]);
-    assert!(t.set_icon(IconKey::Folder, 2, px(1)));
     assert!(t.set_icon(IconKey::Class(b"".to_vec().into()), 2, px(2)));
-    assert!(t.set_icon(IconKey::Class(b"PDF".to_vec().into()), 2, px(3)));
-    let (f, g, p) = (icon(&t, "sub"), icon(&t, "b.txt"), icon(&t, "a.pdf"));
-    assert_eq!(f, Some(IconRef(0)));
-    assert_eq!(g, Some(IconRef(1)));
-    assert!(p.is_some() && p != f && p != g, "a class icon of its own, found by the lower-case extension");
-    let bmp = t.icon(p.unwrap(), 16).expect("filled slot");
+    assert!(t.set_icon(IconKey::Class(b"BIN".to_vec().into()), 2, px(3)));
+    assert!(t.set_icon(IconKey::Class(b"pdf".to_vec().into()), 2, px(5)));
+    assert!(t.set_icon(IconKey::Class(b"exe".to_vec().into()), 2, px(6)));
+    let (g, b) = (icon(&t, "readme"), icon(&t, "c.bin"));
+    assert_eq!(g, Some(IconRef(0)), "the class icon of no extension");
+    assert!(b.is_some() && b != g, "a class icon of its own, found by the lower-case extension");
+    assert_eq!(art(&t, "c.bin"), None);
+    let bmp = t.icon(b.unwrap(), 16).expect("filled slot");
     assert_eq!((bmp.width, bmp.height, bmp.pixels[0]), (2, 2, 0xFF00_0003), "BGRA bytes become 0xAARRGGBB");
-    let a = files_engine::listing::EntryId(t.listing().find(b"a.pdf").unwrap().0);
+    assert_eq!(art(&t, "a.pdf"), Some(Art::File(Family::Pdf)), "a family keeps its art over the class icon");
+    assert_eq!(art(&t, "tool.exe"), Some(Art::Program), "a program waits for its own icon, never its class's");
+    assert_eq!(art(&t, "sub"), Some(Art::Folder), "a folder never draws a Windows icon");
+    let a = files_engine::listing::EntryId(t.listing().find(b"tool.exe").unwrap().0);
     assert!(t.set_icon(IconKey::Item(a), 2, px(4)));
-    assert_ne!(icon(&t, "a.pdf"), p, "an item's own icon wins");
-    assert!(!t.set_icon(IconKey::Folder, 0, px(1)), "a zero size is refused");
-    assert!(!t.set_icon(IconKey::Folder, 4, px(1)), "too few bytes are refused");
+    assert_eq!(art(&t, "tool.exe"), None, "an item's own icon wins");
+    assert_eq!(t.icon(icon(&t, "tool.exe").unwrap(), 16).unwrap().pixels[0], 0xFF00_0004);
+    assert!(!t.set_icon(IconKey::Class(b"bin".to_vec().into()), 0, px(1)), "a zero size is refused");
+    assert!(!t.set_icon(IconKey::Class(b"bin".to_vec().into()), 4, px(1)), "too few bytes are refused");
+}
+
+#[test]
+fn known_folders_by_path_never_by_name() {
+    let mut t = simple(&[("Downloads", DIR, 0, 0, 0), ("Music", DIR, 0, 0, 0), ("plain", DIR, 0, 0, 0)]);
+    let art = |t: &FilesTable, n: &str| t.art_of(row_of_name(t, n));
+    assert_eq!(art(&t, "Downloads"), Some(Art::Folder), "a folder named Downloads is a plain folder");
+    let here = |n: &str| WidePath::parse(&format!(r"C:\Data\Reports\{n}")).unwrap();
+    let elsewhere = WidePath::parse(r"D:\made-up\Downloads").unwrap();
+    t.set_known(Rc::new(KnownFolders::new(
+        vec![(KnownName::Downloads, elsewhere), (KnownName::Music, here("MUSIC"))],
+        Some(b'C'),
+    )));
+    assert_eq!(art(&t, "Downloads"), Some(Art::Folder), "the user's Downloads is elsewhere: this one is plain");
+    assert_eq!(art(&t, "Music"), Some(Art::Music), "the same path, any case");
+    assert_eq!(art(&t, "plain"), Some(Art::Folder));
+    t.replace(Box::new(store(batch(&[("Music", DIR, 0, 0, 0)]))));
+    assert_eq!(art(&t, "Music"), Some(Art::Music), "a fresh listing of the same folder");
+}
+
+#[test]
+fn cut_and_hidden_rows_dim_their_name() {
+    let mut t =
+        simple(&[("a.txt", ARCHIVE, 0, 1, 0), ("h.txt", ARCHIVE | HIDDEN, 0, 1, 0), ("c.txt", ARCHIVE, 0, 1, 0)]);
+    t.listing_mut().set_visibility(Visibility { hidden: true, protected_system: false });
+    let c = files_engine::listing::EntryId(t.listing().find(b"c.txt").unwrap().0);
+    t.set_cut([c]);
+    let name = |t: &FilesTable, n: &str| cell(t, n, ColKind::Name);
+    assert!(!name(&t, "a.txt").cut && !name(&t, "a.txt").dim_icon);
+    assert!(name(&t, "h.txt").dim_icon, "hidden");
+    assert!(name(&t, "c.txt").cut, "cut");
+    t.set_cut([]);
+    assert!(!name(&t, "c.txt").cut, "the cut is dropped");
 }
 
 #[test]
@@ -371,7 +434,7 @@ fn default_columns_match_the_spec() {
         (1, "Date modified".to_string(), 150, 110, false, Align::Start, true, true),
         (2, "Type".to_string(), 140, 90, false, Align::Start, true, true),
         (3, "Size".to_string(), 90, 70, false, Align::End, true, true),
-        (4, "Date created".to_string(), 150, 110, false, Align::Start, false, true),
+        (4, "Created".to_string(), 150, 110, false, Align::Start, false, true),
         (5, "Attributes".to_string(), 90, 70, false, Align::Start, false, true),
         (6, "Status".to_string(), 120, 90, false, Align::Start, false, true),
     ];

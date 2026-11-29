@@ -8,6 +8,7 @@ use crate::event::{Event, TimerId};
 use crate::geom::RectP;
 use crate::node::{Node, NodeId, NodeValue, Role, WidgetId};
 use crate::screen::Widget;
+use crate::theme::Ink;
 
 /// How long an indeterminate run lasts before it is a long one (ms).
 const LONG_AFTER_MS: u32 = 10_000;
@@ -19,6 +20,41 @@ const SLOT_LONG: u8 = 1;
 /// A sweep is one long linear tween of this many periods, renewed by a timer when it ends.
 const SWEEP_PERIODS: u32 = 1500;
 
+/// The capacity bar's height, logical px (radius half of it).
+pub const CAPACITY_H: i32 = 4;
+/// The alpha of the capacity track (white over the window).
+const CAPACITY_TRACK_A: u32 = 26;
+
+/// How a progress line looks: the 2 px line of a task, or the 4 px capacity bar of a drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ProgressLook {
+    #[default]
+    Line,
+    Capacity,
+}
+
+/// A capacity bar in `r` (physical px, CAPACITY_H logical px high) filled to `frac` (0.0 to 1.0): a white alpha 26 track
+/// and `fill`; under high contrast the fill is Highlight on a 1 px WindowText outline, whatever `fill` says.
+pub fn paint_capacity(cx: &mut PaintCx, r: RectP, frac: f32, fill: Ink) {
+    let radius = (r.h() / 2).max(0);
+    let w = (r.w() as f32 * frac.clamp(0.0, 1.0)).round() as i32;
+    let (hc, accent, text) = {
+        let t = cx.tokens();
+        (t.high_contrast, t.color.accent_ui, t.color.fg_primary)
+    };
+    if hc {
+        if w > 0 {
+            cx.fill(RectP { r: r.l + w, ..r }, radius, accent);
+        }
+        cx.stroke(r, radius, cx.px(1).max(1), text);
+        return;
+    }
+    cx.fill(r, radius, Ink::white(CAPACITY_TRACK_A));
+    if w > 0 {
+        cx.fill(RectP { r: r.l + w, ..r }, radius, fill);
+    }
+}
+
 /// A progress line: a value, or indeterminate while running.
 pub struct Progress {
     id: WidgetId,
@@ -26,13 +62,45 @@ pub struct Progress {
     running: bool,
     sweeping: bool,
     long: bool,
+    look: ProgressLook,
+    /// The capacity bar's fill; None is the disk hue.
+    fill: Option<Ink>,
     /// The line (physical px), from the last layout.
     line: RectP,
 }
 
 impl Progress {
     pub fn new(id: WidgetId) -> Progress {
-        Progress { id, value: None, running: false, sweeping: false, long: false, line: RectP::EMPTY }
+        Progress {
+            id,
+            value: None,
+            running: false,
+            sweeping: false,
+            long: false,
+            look: ProgressLook::Line,
+            fill: None,
+            line: RectP::EMPTY,
+        }
+    }
+
+    /// The look: the line (default) or the capacity bar.
+    pub fn with_look(mut self, look: ProgressLook) -> Progress {
+        self.look = look;
+        self
+    }
+
+    /// The capacity bar's fill (None: the disk hue).
+    pub fn with_fill(mut self, fill: Option<Ink>) -> Progress {
+        self.fill = fill;
+        self
+    }
+
+    /// Changes the capacity bar's fill.
+    pub fn set_fill(&mut self, cx: &mut EventCx, fill: Option<Ink>) {
+        if self.fill != fill {
+            self.fill = fill;
+            cx.damage(self.line);
+        }
     }
 
     /// The line showing `v` (0.0 to 1.0) from the start (a screen builds its widgets before it has an EventCx).
@@ -96,7 +164,11 @@ impl Widget for Progress {
     type Out = ();
 
     fn layout(&mut self, cx: &mut LayoutCx, rect: RectP) {
-        self.line = RectP { b: rect.t + cx.px(cx.tokens().size.progress_h), ..rect };
+        let h = match self.look {
+            ProgressLook::Line => cx.px(cx.tokens().size.progress_h),
+            ProgressLook::Capacity => cx.px(CAPACITY_H),
+        };
+        self.line = RectP { b: rect.t + h, ..rect };
         let mut node = Node::new(self.node_id(), Role::ProgressIndicator, self.line);
         if let Some(v) = self.value {
             node = node.value(NodeValue::Percent(v * 100.0));
@@ -107,6 +179,14 @@ impl Widget for Progress {
     fn paint(&self, cx: &mut PaintCx) {
         let c = cx.tokens().color.clone();
         let r = self.line;
+        if self.look == ProgressLook::Capacity {
+            let shown = match self.value {
+                Some(v) => cx.anim(AnimId { node: self.node_id(), channel: CH_VALUE }).unwrap_or(v),
+                None => 0.0,
+            };
+            paint_capacity(cx, r, shown, self.fill.unwrap_or(c.res_disk));
+            return;
+        }
         let radius = (r.h() / 2).max(0);
         cx.fill(r, radius, c.separator);
         match self.value {

@@ -230,6 +230,69 @@ fn ask(n: u32) -> Request {
     Request::Publisher { exe_id: ExeId(n), exe: format!("c:\\x\\{n}.exe") }
 }
 
+/// Holds the thread on its first request until the gate closes: the queue behind it fills up.
+struct Gated {
+    gate: mpsc::Receiver<()>,
+    started: Arc<AtomicUsize>,
+}
+
+impl Backend for Gated {
+    fn identity(&mut self, _: isize, _: u32, _: &str) -> (String, Option<String>) {
+        (String::new(), None)
+    }
+    fn name(&mut self, _: &str, _: &str, _: Option<&str>) -> Option<String> {
+        None
+    }
+    fn icon(&mut self, _: &str, _: Option<&str>, _: u16) -> Option<IconBitmap> {
+        None
+    }
+    fn publisher(&mut self, _: &str) -> Option<String> {
+        self.started.store(1, Ordering::SeqCst);
+        let _ = self.gate.recv();
+        None
+    }
+}
+
+#[test]
+fn a_request_dropped_for_a_full_queue_is_asked_again_once_there_is_room() {
+    let (open, gate) = mpsc::channel();
+    let started = Arc::new(AtomicUsize::new(0));
+    let flag = Arc::clone(&started);
+    let r = spawn_with(move || Gated { gate, started: flag }, |_| {}).expect("thread");
+    let mut book = NameBook::default();
+    let req = |n: u32| move || ask(n);
+    book.ask(&r, Ask::Publisher(ExeId(0)), req(0), true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while started.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 1, "the thread took the first request");
+    for n in 1..=MAX_PENDING as u32 {
+        assert!(r.request(ask(n), false));
+    }
+    assert!(r.is_full());
+    // Dropped for want of room: not kept as asked.
+    let late = Ask::Publisher(ExeId(9999));
+    book.ask(&r, late, req(9999), true);
+    assert_eq!(r.pending(), MAX_PENDING, "the request was dropped");
+    // Room again.
+    drop(open);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while r.is_full() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!r.is_full(), "the queue drains");
+    let before = r.pending();
+    book.ask(&r, late, req(9999), true);
+    assert!(r.pending() > before || r.pending() == 0, "asked again, not forgotten");
+    assert!(!book.first(late), "and now kept as asked");
+    // A request that got in is kept as asked.
+    let kept = Ask::Publisher(ExeId(10000));
+    book.ask(&r, kept, req(10000), true);
+    assert!(!book.first(kept));
+    r.stop();
+}
+
 #[test]
 fn queue_caps_and_dedups() {
     let mut q = Queue::default();

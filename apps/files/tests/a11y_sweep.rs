@@ -6,7 +6,10 @@
 use std::path::{Path, PathBuf};
 
 use files_engine::fakes::Fakes;
+use files_engine::nav::Page;
 use files_engine::preview::{self, Cells};
+use files_engine::window::FilesScreen;
+use oled_ui::harness::Harness;
 use oled_ui::RectP;
 
 /// Rect heights are line boxes: the glyphs sit inside them with leading above and below, so two lines that touch
@@ -17,6 +20,33 @@ fn overlaps(a: &RectP, b: &RectP) -> bool {
     let h = a.b.min(b.b) - a.t.max(b.t);
     let shorter = (a.b - a.t).min(b.b - b.t);
     w > 0 && h > shorter / 4
+}
+
+/// The list scrolls under its header and above the status line: a row the list's edge cuts is drawn clipped there, but
+/// the harness logs its whole line box. Such a box is cut to the list's viewport before the sweep.
+fn clipped_to_list(rects: &[RectP], list: RectP) -> Vec<RectP> {
+    rects
+        .iter()
+        .map(|r| {
+            // A text wider than a narrow window spills past the list's right edge (the window clips it): it is still a
+            // list text.
+            let in_columns = r.l >= list.l && r.l < list.r;
+            let crosses = (r.t < list.t && r.b > list.t) || (r.t < list.b && r.b > list.b);
+            if list.is_empty() || !in_columns || !crosses {
+                return *r;
+            }
+            RectP { t: r.t.max(list.t), b: r.b.min(list.b), ..*r }
+        })
+        .collect()
+}
+
+/// The active list's viewport, when the window shows a listing.
+fn list_of(h: &Harness<FilesScreen>) -> RectP {
+    let s = h.screen();
+    if *s.tabs().active().nav.page() == Page::Home {
+        return RectP::EMPTY;
+    }
+    s.tabs().active().table.viewport()
 }
 
 /// The pairs of text rects that overlap. The harness logs one rect per drawn text run, deduplicated: two runs of one
@@ -49,14 +79,16 @@ fn every_scene_is_named_and_its_texts_do_not_overlap() {
             let mut h = preview::harness(s, c, &fakes);
             let img = h.render();
             h.assert_named();
-            let mut sets = vec![img.text_rects.clone()];
-            if !overlapping(&img.text_rects).is_empty() {
+            let texts = clipped_to_list(&img.text_rects, list_of(&h));
+            let mut sets = vec![texts.clone()];
+            if !overlapping(&texts).is_empty() {
                 // An opaque overlay (the operations flyout, the confirm bar) paints over the window and the harness
                 // still logs the covered texts: dismiss it, then sweep the overlay's own texts and the window's
                 // texts apart. A scene whose overlap survives that is a real one.
                 h.key("Esc");
                 let without = h.render().text_rects;
-                let own: Vec<RectP> = img.text_rects.iter().filter(|r| !without.contains(r)).copied().collect();
+                let without = clipped_to_list(&without, list_of(&h));
+                let own: Vec<RectP> = texts.iter().filter(|r| !without.contains(r)).copied().collect();
                 assert!(!own.is_empty(), "scene {} cell {}: texts overlap and no overlay explains it", s.name, c.tag);
                 sets = vec![own, without];
             }

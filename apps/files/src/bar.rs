@@ -1,6 +1,6 @@
-//! The inline bar that asks before a permanent delete (P3-files-app 2.2, F3.2, U3). It replaces the status items when
-//! a Del meets an item that cannot go to the Recycle Bin, takes the keyboard while open, and only a fresh Enter (never
-//! a repeat) or its Delete button sends DeletePermanent. A Del on the open bar, pressed again or held, is consumed and
+//! The inline bar that asks before a permanent delete. It replaces the status items when a Del meets an item that
+//! cannot go to the Recycle Bin, or when Shift+Del (or the menu's Delete permanently) asks for one, takes the keyboard
+//! while open, and only a fresh Enter (never a repeat) or its Delete button sends DeletePermanent. A Del on the open bar, pressed again or held, is consumed and
 //! sends nothing: the key that opened the bar never confirms it. Esc, Cancel, a navigation, a selection change or a
 //! tab switch close it and nothing is sent.
 
@@ -44,6 +44,8 @@ struct Open {
     at: Location,
     sel: (usize, Option<RowKey>),
     redo: bool,
+    /// Asked for (Shift+Del): every item could go to the bin, and the question says the delete is for good.
+    asked: bool,
 }
 
 pub struct RecycleBar {
@@ -98,6 +100,11 @@ impl RecycleBar {
         self.open.as_ref().map_or(&[], |o| o.yes.as_slice())
     }
 
+    /// The open bar asks about a delete the user asked for (Shift+Del), not about items the bin cannot take.
+    pub fn is_asked(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.asked)
+    }
+
     /// A Del waits for its classification.
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()
@@ -124,9 +131,18 @@ fn snapshot(t: &Tab) -> (usize, Option<RowKey>) {
 /// Opens the bar over the active tab: yes may go to the bin, no cannot.
 pub(crate) fn open(s: &mut FilesScreen, cx: &mut EventCx, yes: Vec<WidePath>, no: Vec<WidePath>, redo: bool) {
     let tab = s.tabs.active();
-    let o = Open { yes, no, tab: tab.id, at: tab.nav.location().clone(), sel: snapshot(tab), redo };
+    let o = Open { yes, no, tab: tab.id, at: tab.nav.location().clone(), sel: snapshot(tab), redo, asked: false };
     s.bar.open = Some(o);
     cx.relayout();
+}
+
+/// Shift+Del and the menu's Delete permanently: the bar asks whether the items go for good; nothing is sent before its
+/// fresh Enter or its Delete button.
+pub(crate) fn ask_permanent(s: &mut FilesScreen, cx: &mut EventCx, items: Vec<WidePath>) {
+    open(s, cx, Vec::new(), items, false);
+    if let Some(o) = s.bar.open.as_mut() {
+        o.asked = true;
+    }
 }
 
 /// Closes the bar; nothing is sent.
@@ -166,11 +182,16 @@ pub fn bar_layout(s: &mut FilesScreen, cx: &mut LayoutCx, r: RectP) {
     }
     let lang = cx.lang();
     let n = o.no.len() as u64;
+    let (one, other) = if o.asked {
+        (k::FILES_OPS_CONFIRM_DELETE_ONE, k::FILES_OPS_CONFIRM_DELETE_OTHER)
+    } else {
+        (k::FILES_OPS_NONRECYCLABLE_ONE, k::FILES_OPS_NONRECYCLABLE_OTHER)
+    };
     let text = if n == 1 {
-        t(k::FILES_OPS_NONRECYCLABLE_ONE, lang)
+        t(one, lang)
     } else {
         let fmt = s.shared.fmt.borrow().clone();
-        tf(k::FILES_OPS_NONRECYCLABLE_OTHER, lang, &[("n", &fmt.count(n))])
+        tf(other, lang, &[("n", &fmt.count(n))])
     };
     let bar = &mut s.bar;
     bar.rect = r;

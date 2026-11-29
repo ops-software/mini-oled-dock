@@ -142,7 +142,7 @@ mod tests {
         let img = h.render();
         let px = |x: i32, y: i32| img.px[(y as u32 * img.w + x as u32) as usize] & 0x00FF_FFFF;
         assert_eq!(px(480 - 92 + 3, 3), 0, "rest: no plate");
-        assert_eq!(px(480 - 92 + 3, 48 + 3), 0x0014_1414, "maximise hovered: FILL_HOVER");
+        assert_eq!(px(480 - 92 + 3, 48 + 3), 0x001A_1A1A, "maximise hovered: FILL_HOVER");
         assert_eq!(px(480 - 46 + 3, 96 + 3), 0x00FF_453A, "close hovered: ACCENT_DANGER");
         assert!(h.is_idle());
     }

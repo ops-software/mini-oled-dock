@@ -13,7 +13,7 @@ use oled_ui::strings::UiLang;
 use oled_ui::theme::TypeRole;
 use oled_ui::widgets::{FieldKind, TextField, TextLabel};
 
-const SIZE: SizeL = SizeL { w: 500, h: 380 };
+const SIZE: SizeL = SizeL { w: 500, h: 570 };
 
 struct Fields {
     labels: Vec<(TextLabel, (i32, i32, i32, i32))>,
@@ -121,5 +121,48 @@ pub fn page(lang: UiLang) -> Option<Page> {
         f.set_label(s(lang, "Name", "Nome"));
         f.preview("report.docx", true, Some(0..6), None, None);
     });
+    // The click style: rest with its keycap, hover, focus with a selection, text with the clear cross, off, no glyph.
+    let click = |f: &mut TextField| {
+        f.set_click_style(true);
+        f.set_clear_button(true);
+        f.set_label(s(lang, "Search", "Cerca"));
+    };
+    let cap = || Some(Text::from("Ctrl+F"));
+    add(&mut p, s(lang, "Click style, rest", "Stile click, riposo"), 0, 5, FieldKind::Search, &|f| {
+        click(f);
+        f.set_placeholder(s(lang, "Search in the folder", "Cerca nella cartella"));
+        f.set_keycap(cap());
+    });
+    add(&mut p, s(lang, "Hover", "Sopra"), 1, 5, FieldKind::Search, &|f| {
+        click(f);
+        f.set_placeholder(s(lang, "Search in the folder", "Cerca nella cartella"));
+        f.set_keycap(cap());
+        f.preview_hot(true);
+    });
+    add(&mut p, s(lang, "Focus, selection", "Focus, selezione"), 0, 6, FieldKind::Search, &|f| {
+        click(f);
+        f.set_keycap(cap());
+        f.preview("invoice", true, Some(0..4), None, None);
+    });
+    add(&mut p, s(lang, "With text: clear cross", "Con testo: croce"), 1, 6, FieldKind::Search, &|f| {
+        click(f);
+        f.set_keycap(cap());
+        f.preview("invoice", false, None, None, None);
+    });
+    add(&mut p, s(lang, "Unavailable", "Non disponibile"), 0, 7, FieldKind::Search, &|f| {
+        click(f);
+        f.set_placeholder(s(lang, "Search in the folder", "Cerca nella cartella"));
+        f.set_keycap(cap());
+        f.set_enabled(false);
+    });
+    add(&mut p, s(lang, "Plain, no glyph", "Semplice, senza icona"), 1, 7, FieldKind::Plain, &|f| {
+        f.set_click_style(true);
+        f.set_label(s(lang, "Name", "Nome"));
+        f.preview("Quarterly report", false, None, None, None);
+    });
+    for (field, rect) in p.fields.iter_mut().skip(10) {
+        let _ = field;
+        rect.3 = 32;
+    }
     Some(Page { name: "fields", size: SIZE, states: 1, screen: Box::new(p) })
 }

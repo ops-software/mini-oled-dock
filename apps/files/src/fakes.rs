@@ -19,7 +19,8 @@ use crate::format::LocalTime;
 use crate::hub::{Collect, Hub};
 use crate::listing::{
     natural_cmp, Anchor, ApplyStats, Batch, BatchSink, CancelToken, Diff, Entry, EntryId, EntryStore, EnumError,
-    EnumJob, Gen, GroupBy, IdMap, RawEntry, SortDir, SortDone, SortJob, SortKey, TabId, Visibility, WidePath,
+    EnumJob, Gen, GroupBy, IdMap, RawEntry, SortDir, SortDone, SortJob, SortKey, TabId, ViewFilter, Visibility,
+    WidePath,
 };
 use crate::model::Listing;
 use crate::msg::Msg;
@@ -107,9 +108,12 @@ impl Fakes {
         }
     }
 
-    /// Shared::new over services(), an empty session and no type names.
+    /// Shared::new over services(), an empty session and no type names; no known folders, and Windows on C: (the
+    /// made-up drives' system drive) whatever machine runs it.
     pub fn shared(&self, lang: UiLang) -> Rc<Shared> {
-        Shared::new(Arc::clone(&self.hub), self.services(), lang, Session::default(), TypeNames::empty())
+        let shared = Shared::new(Arc::clone(&self.hub), self.services(), lang, Session::default(), TypeNames::empty());
+        *shared.known.borrow_mut() = Rc::new(crate::knownfolders::KnownFolders::new(Vec::new(), Some(b'C')));
+        shared
     }
 
     /// Another window's Collect, attached to the hub.
@@ -232,6 +236,7 @@ pub struct FakeListing {
     key: SortKey,
     sdir: SortDir,
     vis: Visibility,
+    view: ViewFilter,
     dead: u32,
     asked: Cell<Option<(SortKey, SortDir)>>,
 }
@@ -259,6 +264,7 @@ impl FakeListing {
             key: SortKey::Name,
             sdir: SortDir::Asc,
             vis: Visibility::default(),
+            view: ViewFilter::default(),
             dead: 0,
             asked: Cell::new(None),
         }
@@ -289,10 +295,19 @@ impl FakeListing {
         self.slots.iter().enumerate().filter(|(_, s)| s.is_some()).map(|(i, _)| EntryId(i as u32))
     }
 
-    fn visible(&self, s: &Slot) -> bool {
+    fn visible_base(&self, s: &Slot) -> bool {
         let hidden = s.e.attrs & ATTR_HIDDEN != 0;
         let system = hidden && s.e.attrs & ATTR_SYSTEM != 0;
         (!hidden || self.vis.hidden) && (!system || self.vis.protected_system)
+    }
+
+    fn visible(&self, s: &Slot) -> bool {
+        if !self.visible_base(s) {
+            return false;
+        }
+        let q = crate::listing::filter::fold_search(self.view.query.as_bytes());
+        let named = q.is_empty() || crate::listing::filter::fold_search(&s.name).windows(q.len()).any(|w| w == q);
+        named && self.view.families.passes(crate::listing::family_of(s.e.attrs & ATTR_DIR != 0, &s.ext))
     }
 
     fn cmp(&self, a: EntryId, b: EntryId) -> Ordering {
@@ -443,6 +458,13 @@ impl Listing for FakeListing {
     fn set_visibility(&mut self, v: Visibility) {
         self.vis = v;
         self.rebuild();
+    }
+    fn set_view_filter(&mut self, v: ViewFilter) {
+        self.view = v;
+        self.rebuild();
+    }
+    fn unfiltered_len(&self) -> u32 {
+        self.slots.iter().flatten().filter(|s| self.visible_base(s)).count() as u32
     }
     fn needs_compact(&self) -> bool {
         self.dead > 64 && self.dead as usize > self.order.len()
@@ -599,6 +621,8 @@ impl EnumService for FakeEnum {
 /// One call of FakeOps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpsCall {
+    Copy(Vec<ItemRef>, WidePath),
+    Move(Vec<ItemRef>, WidePath),
     Recycle(Vec<ItemRef>),
     DeletePermanent(Vec<ItemRef>),
     Rename(WidePath, String),
@@ -657,6 +681,12 @@ impl FakeOps {
 }
 
 impl OpsService for FakeOps {
+    fn copy(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError> {
+        self.mutate(OpsCall::Copy(items.to_vec(), dest.clone()))
+    }
+    fn move_to(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError> {
+        self.mutate(OpsCall::Move(items.to_vec(), dest.clone()))
+    }
     fn recycle(&self, items: &[ItemRef]) -> Result<OpId, OpsError> {
         self.mutate(OpsCall::Recycle(items.to_vec()))
     }

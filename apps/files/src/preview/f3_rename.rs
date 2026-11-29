@@ -15,7 +15,10 @@ const SIZE: SizeL = SizeL { w: 800, h: 360 };
 
 fn documents(fakes: &Fakes, fmt: Fmt) -> FilesScreen {
     fakes.enumr.queue(&fixtures::wp(ROOT), fixtures::documents());
-    fixtures::open(fakes, fmt, ROOT)
+    let s = fixtures::open(fakes, fmt, ROOT);
+    // The field is the subject: files may change in this made-up folder, whatever the build switches say.
+    s.toolbar().force_changes(Some(true));
+    s
 }
 
 /// F2 on the fourth row (the long docx name).

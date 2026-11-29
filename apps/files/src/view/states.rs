@@ -1,57 +1,78 @@
-//! The page states over the list (P3-files-app 2.2; FA-WIN, F1a.9): empty, denied, offline, connecting and the rest,
-//! with their banner buttons.
+//! The page states over the list (P3-files-app 2.2; FA-WIN, F1a.9; 6.5.10): empty, denied, offline, loading, nothing
+//! found and the rest, each a centred block at a third of the list's height: a glyph, a title, a hint and the buttons
+//! of the state.
 
 use oled_trust::frame::files::Location;
-use oled_ui::model::FgRole;
+use oled_ui::model::{FgRole, ListModel};
 use oled_ui::node::Text;
 use oled_ui::theme::TypeRole;
-use oled_ui::widgets::{Button, ButtonKind, ButtonOut, TextLabel};
+use oled_ui::widgets::{Button, ButtonKind, ButtonOut, Progress, TextLabel};
 use oled_ui::{Event, EventCx, Glyph, LayoutCx, PaintCx, RectP, Reply, Widget, WidgetId};
 
 use crate::keys::Cmd;
 use crate::nav::Page;
-use crate::open;
 use crate::tr::{k, t, tf};
 use crate::window::{self, FilesScreen};
+use crate::{open, tab};
 
 const ID_TEXT: WidgetId = WidgetId(40);
 const ID_HINT: WidgetId = WidgetId(41);
-const ID_BANNER_TEXT: WidgetId = WidgetId(42);
-/// The banner's two buttons, left to right (tests walk the focus to them).
+const ID_LOADING: WidgetId = WidgetId(45);
+const ID_SWEEP: WidgetId = WidgetId(46);
+/// The state's two buttons, left to right (tests walk the focus to them).
 pub const ID_FIRST: WidgetId = WidgetId(43);
 pub const ID_SECOND: WidgetId = WidgetId(44);
 
 /// Logical px.
-const BANNER_H: i32 = 36;
-const BANNER_MARGIN: i32 = 12;
-const BTN_H: i32 = 28;
+const GLYPH: i32 = 32;
+const BTN_H: i32 = 32;
 const GAP: i32 = 8;
-const LOCK: i32 = 16;
-/// Where the message sits, as a share of the list's height (percent).
-const TEXT_AT: i32 = 40;
+const AFTER_GLYPH: i32 = 12;
+const AFTER_TITLE: i32 = 4;
+const BEFORE_BUTTONS: i32 = 16;
+/// The block's centre, as a share of the list's height (percent).
+const BLOCK_AT: i32 = 33;
+/// The sweep under the header.
+const SWEEP_H: i32 = 2;
 
-/// What a banner button does.
+/// What a button of a state does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     OpenInExplorer,
     Back,
     Retry,
+    /// The search (or, with no text, the families) is cleared.
+    ClearSearch,
 }
 
 /// Which state the last layout built: a change of it needs a new layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
     Nothing,
-    Message,
-    Denied,
-    Offline,
+    Block,
+    Loading,
+}
+
+/// A state's glyph, title, hint and buttons.
+type Block = (Option<Glyph>, Text, Option<Text>, Vec<(Text, Act, ButtonKind)>);
+
+/// A narrowed list with no row left: the text searched for, and whether families are on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NoMatch {
+    query: String,
+    families: bool,
 }
 
 fn shown_of(p: &Page) -> Shown {
     match p {
-        Page::Empty | Page::StillLoading | Page::TooLong | Page::Unsupported | Page::Connecting => Shown::Message,
-        Page::Denied => Shown::Denied,
-        Page::Offline => Shown::Offline,
+        Page::Empty
+        | Page::StillLoading
+        | Page::TooLong
+        | Page::Unsupported
+        | Page::Connecting
+        | Page::Denied
+        | Page::Offline => Shown::Block,
+        Page::Busy => Shown::Loading,
         _ => Shown::Nothing,
     }
 }
@@ -60,11 +81,16 @@ fn shown_of(p: &Page) -> Shown {
 pub struct States {
     shown: Shown,
     page: Page,
+    no_match: Option<NoMatch>,
+    glyph: Option<Glyph>,
+    glyph_r: RectP,
     text: TextLabel,
     hint: Option<TextLabel>,
-    banner: RectP,
-    lock: RectP,
     buttons: Vec<(Button, Act)>,
+    sweep: Progress,
+    /// The sweep was started (it needs an EventCx to run).
+    sweeping: bool,
+    sweep_r: RectP,
 }
 
 impl std::fmt::Debug for States {
@@ -84,18 +110,44 @@ impl States {
         States {
             shown: Shown::Nothing,
             page: Page::Home,
-            text: TextLabel::new(ID_TEXT, Text::Borrowed(""), TypeRole::Body, FgRole::Tertiary),
+            no_match: None,
+            glyph: None,
+            glyph_r: RectP::EMPTY,
+            text: TextLabel::new(ID_TEXT, Text::Borrowed(""), TypeRole::BodyStrong, FgRole::Primary),
             hint: None,
-            banner: RectP::EMPTY,
-            lock: RectP::EMPTY,
             buttons: Vec::new(),
+            sweep: Progress::new(ID_SWEEP).with_value(None, true),
+            sweeping: false,
+            sweep_r: RectP::EMPTY,
         }
+    }
+
+    /// For the tests: the glyph of the state shown, and the label of each of its buttons.
+    pub fn glyph(&self) -> Option<Glyph> {
+        self.glyph
+    }
+
+    /// For the tests: whether a narrowed list with no row shows its state.
+    pub fn shows_no_match(&self) -> bool {
+        self.no_match.is_some()
     }
 }
 
-/// True when the page changed since the last layout, so the state must be laid out again.
+/// A narrowed list with no row left shows its state once the folder has been read to its end.
+fn no_match_of(s: &FilesScreen) -> Option<NoMatch> {
+    let t = s.tabs.active();
+    if *t.nav.page() != Page::Listing || !t.search.is_on() {
+        return None;
+    }
+    let m = t.table.model();
+    (ListModel::len(m) == 0 && m.listing().done())
+        .then(|| NoMatch { query: t.search.applied.query.to_string(), families: !t.search.applied.families.is_empty() })
+}
+
+/// True when the page or the nothing-found state changed since the last layout, so the state must be laid out
+/// again.
 pub fn refresh(s: &FilesScreen) -> bool {
-    s.states.page != *s.tabs.active().nav.page()
+    s.states.page != *s.tabs.active().nav.page() || s.states.no_match != no_match_of(s)
 }
 
 /// The Home page shows no page state: what a folder left behind goes, and the page it records is Home.
@@ -103,14 +155,18 @@ pub fn on_home(s: &mut FilesScreen) {
     let me = &mut s.states;
     me.page = Page::Home;
     me.shown = Shown::Nothing;
+    me.no_match = None;
+    me.glyph = None;
     me.hint = None;
     me.buttons.clear();
 }
 
-fn path_of(l: &Location) -> String {
-    match l {
-        Location::Fs(p) => p.to_string_lossy(),
-        _ => String::new(),
+/// Starts the loading sweep once (it needs an EventCx), stops it when the state goes.
+pub fn drive_sweep(s: &mut FilesScreen, cx: &mut EventCx) {
+    let want = s.states.shown == Shown::Loading;
+    if want != s.states.sweeping {
+        s.states.sweeping = want;
+        s.states.sweep.set(cx, None, want);
     }
 }
 
@@ -118,96 +174,133 @@ fn path_of(l: &Location) -> String {
 pub fn layout(s: &mut FilesScreen, cx: &mut LayoutCx, body: RectP) {
     let lang = s.shared.lang.get();
     let page = s.tabs.active().nav.page().clone();
-    let path = path_of(s.tabs.active().nav.location());
+    let no_match = no_match_of(s);
     let top = s.tabs.active().table.viewport().t.max(body.t);
+    let path = match s.tabs.active().nav.location() {
+        Location::Fs(p) => p.to_string_lossy(),
+        _ => String::new(),
+    };
     let sc = cx.scale();
     let me = &mut s.states;
     me.page = page.clone();
-    me.shown = shown_of(&page);
+    me.shown = if no_match.is_some() { Shown::Block } else { shown_of(&page) };
     me.hint = None;
     me.buttons.clear();
+    me.glyph = None;
+    me.glyph_r = RectP::EMPTY;
+    me.sweep_r = RectP::EMPTY;
+    // The block's centre is a third of the way down the list.
+    let centre = top + (body.b - top) * BLOCK_AT / 100;
     let shown = me.shown;
     match shown {
         Shown::Nothing => {}
-        Shown::Message => {
-            let text = match page {
-                Page::Empty => t(k::FILES_STATE_EMPTY, lang),
-                Page::StillLoading => t(k::FILES_STATE_STILL_LOADING, lang),
-                Page::TooLong => t(k::FILES_STATE_TOO_LONG, lang),
-                Page::Unsupported => t(k::FILES_STATE_UNSUPPORTED, lang),
-                _ => tf(k::FILES_STATE_CONNECTING, lang, &[("path", &path)]),
-            };
-            let y = top + (body.b - top) * TEXT_AT / 100;
-            me.text = TextLabel::new(ID_TEXT, text, TypeRole::Body, FgRole::Tertiary);
+        Shown::Loading => {
             let line = sc.px(TypeRole::Body.spec().line);
+            me.text = TextLabel::new(ID_LOADING, t(k::FILES_STATE_LOADING, lang), TypeRole::Body, FgRole::Tertiary);
             let w = me.text.preferred(cx).w.min(body.w());
             let x = body.l + (body.w() - w) / 2;
-            me.text.layout(cx, RectP { l: x, t: y, r: x + w, b: y + line });
-            if page == Page::Empty {
-                let mut hint =
-                    TextLabel::new(ID_HINT, t(k::FILES_STATE_EMPTY_HINT, lang), TypeRole::Caption, FgRole::Tertiary);
-                let hw = hint.preferred(cx).w.min(body.w());
-                let hx = body.l + (body.w() - hw) / 2;
-                let hy = y + line + sc.px(4);
-                hint.layout(cx, RectP { l: hx, t: hy, r: hx + hw, b: hy + sc.px(TypeRole::Caption.spec().line) });
-                me.hint = Some(hint);
-            }
+            me.text.layout(cx, RectP { l: x, t: centre - line / 2, r: x + w, b: centre - line / 2 + line });
+            me.sweep_r = RectP { l: body.l, t: top, r: body.r, b: top + sc.px(SWEEP_H) };
+            me.sweep.layout(cx, me.sweep_r);
         }
-        Shown::Denied | Shown::Offline => {
-            let (text, acts): (Text, [(Text, Act); 2]) = if shown == Shown::Denied {
-                (
+        Shown::Block => {
+            let (glyph, title, hint, acts): Block = match (&no_match, &page) {
+                (Some(m), _) if !m.query.is_empty() => (
+                    Some(Glyph::NavSearch),
+                    tf(k::FILES_SEARCH_NO_MATCH, lang, &[("query", &m.query)]),
+                    None,
+                    vec![(t(k::FILES_SEARCH_CLEAR, lang), Act::ClearSearch, ButtonKind::Dialog)],
+                ),
+                (Some(_), _) => (
+                    Some(Glyph::NavSearch),
+                    t(k::FILES_FILTER_NO_MATCH, lang),
+                    None,
+                    vec![(t(k::FILES_FILTER_SHOW_ALL, lang), Act::ClearSearch, ButtonKind::Dialog)],
+                ),
+                (None, Page::Empty) => (
+                    Some(Glyph::LineFolder),
+                    t(k::FILES_STATE_EMPTY, lang),
+                    Some(t(k::FILES_STATE_EMPTY_HINT, lang)),
+                    Vec::new(),
+                ),
+                (None, Page::Denied) => (
+                    Some(Glyph::LineLock),
                     t(k::FILES_STATE_DENIED, lang),
-                    [
-                        (t(k::FILES_ACTION_OPEN_EXPLORER, lang), Act::OpenInExplorer),
-                        (t(k::FILES_ACTION_BACK, lang), Act::Back),
+                    None,
+                    vec![
+                        (t(k::FILES_ACTION_OPEN_EXPLORER, lang), Act::OpenInExplorer, ButtonKind::Dialog),
+                        (t(k::FILES_ACTION_BACK, lang), Act::Back, ButtonKind::Dialog),
                     ],
-                )
-            } else {
-                (
-                    tf(k::FILES_STATE_OFFLINE, lang, &[("path", &path)]),
-                    [
-                        (t(k::FILES_ACTION_RETRY, lang), Act::Retry),
-                        (t(k::FILES_ACTION_OPEN_EXPLORER, lang), Act::OpenInExplorer),
-                    ],
-                )
+                ),
+                (None, Page::Offline) => (
+                    Some(Glyph::Disk),
+                    t(k::FILES_STATE_OFFLINE, lang),
+                    None,
+                    vec![(t(k::FILES_STATE_RETRY, lang), Act::Retry, ButtonKind::Primary)],
+                ),
+                (None, Page::StillLoading) => {
+                    (Some(Glyph::Clock), t(k::FILES_STATE_STILL_LOADING, lang), None, Vec::new())
+                }
+                (None, Page::TooLong) => (Some(Glyph::LineInfo), t(k::FILES_STATE_TOO_LONG, lang), None, Vec::new()),
+                (None, Page::Unsupported) => {
+                    (Some(Glyph::LineInfo), t(k::FILES_STATE_UNSUPPORTED, lang), None, Vec::new())
+                }
+                (None, _) => {
+                    (Some(Glyph::Globe), tf(k::FILES_STATE_CONNECTING, lang, &[("path", &path)]), None, Vec::new())
+                }
             };
-            let m = sc.px(BANNER_MARGIN);
-            let h = sc.px(BANNER_H);
-            let banner =
-                RectP { l: body.l + m, t: top + sc.px(8), r: (body.r - m).max(body.l + m), b: top + sc.px(8) + h };
-            me.banner = banner;
-            let pad = sc.px(8);
-            let mut right = banner.r - pad;
-            let bh = sc.px(BTN_H).min(h);
-            let by = banner.t + (h - bh) / 2;
-            let mut buttons = Vec::new();
-            for (i, (label, act)) in acts.into_iter().enumerate().rev() {
-                let id = if i == 0 { ID_FIRST } else { ID_SECOND };
-                let mut b = Button::new(id, label, ButtonKind::Secondary);
-                let w = b.preferred(cx).w;
-                b.layout(cx, RectP { l: right - w, t: by, r: right, b: by + bh });
-                right -= w + sc.px(GAP);
-                buttons.push((b, act));
+            let (g, line, cap) =
+                (sc.px(GLYPH), sc.px(TypeRole::BodyStrong.spec().line), sc.px(TypeRole::Caption.spec().line));
+            let bh = sc.px(BTN_H);
+            let mut height = line;
+            if glyph.is_some() {
+                height += g + sc.px(AFTER_GLYPH);
             }
-            buttons.reverse();
-            me.buttons = buttons;
-            let mut left = banner.l + pad;
-            if shown == Shown::Denied {
-                let g = sc.px(LOCK);
-                me.lock = RectP { l: left, t: banner.t + (h - g) / 2, r: left + g, b: banner.t + (h - g) / 2 + g };
-                left += g + sc.px(GAP);
-            } else {
-                me.lock = RectP::EMPTY;
+            if hint.is_some() {
+                height += sc.px(AFTER_TITLE) + cap;
             }
-            let line = sc.px(TypeRole::Body.spec().line);
-            me.text = TextLabel::new(ID_BANNER_TEXT, text, TypeRole::Body, FgRole::Primary);
-            let w = me.text.preferred(cx).w.min((right - left).max(0));
-            me.text.layout(
-                cx,
-                RectP { l: left, t: banner.t + (h - line) / 2, r: left + w, b: banner.t + (h - line) / 2 + line },
-            );
+            if !acts.is_empty() {
+                height += sc.px(BEFORE_BUTTONS) + bh;
+            }
+            let mut y = (centre - height / 2).max(body.t + sc.px(8));
+            let mid = body.l + body.w() / 2;
+            if let Some(gl) = glyph {
+                me.glyph = Some(gl);
+                me.glyph_r = RectP::wh(mid - g / 2, y, g, g);
+                y += g + sc.px(AFTER_GLYPH);
+            }
+            me.text = TextLabel::new(ID_TEXT, title, TypeRole::BodyStrong, FgRole::Primary);
+            let w = me.text.preferred(cx).w.min(body.w());
+            me.text.layout(cx, RectP { l: mid - w / 2, t: y, r: mid - w / 2 + w, b: y + line });
+            y += line;
+            if let Some(h) = hint {
+                y += sc.px(AFTER_TITLE);
+                let mut label = TextLabel::new(ID_HINT, h, TypeRole::Caption, FgRole::Secondary);
+                let hw = label.preferred(cx).w.min(body.w());
+                label.layout(cx, RectP { l: mid - hw / 2, t: y, r: mid - hw / 2 + hw, b: y + cap });
+                me.hint = Some(label);
+                y += cap;
+            }
+            if !acts.is_empty() {
+                y += sc.px(BEFORE_BUTTONS);
+                let mut built: Vec<(Button, Act, i32)> = Vec::new();
+                for (i, (label, act, kind)) in acts.into_iter().enumerate() {
+                    let id = if i == 0 { ID_FIRST } else { ID_SECOND };
+                    let mut b = Button::new(id, label, kind);
+                    let w = b.preferred(cx).w;
+                    built.push((b, act, w));
+                }
+                let total: i32 = built.iter().map(|b| b.2).sum::<i32>() + sc.px(GAP) * (built.len() as i32 - 1);
+                let mut x = mid - total / 2;
+                for (mut b, act, w) in built {
+                    b.layout(cx, RectP { l: x, t: y, r: x + w, b: y + bh });
+                    x += w + sc.px(GAP);
+                    me.buttons.push((b, act));
+                }
+            }
         }
     }
+    me.no_match = no_match;
 }
 
 /// The state over the (empty) list.
@@ -216,20 +309,19 @@ pub fn paint_state(s: &FilesScreen, page: &Page, r: RectP, cx: &mut PaintCx) {
     let me = &s.states;
     match me.shown {
         Shown::Nothing => {}
-        Shown::Message => {
+        Shown::Loading => {
+            me.sweep.paint(cx);
+            me.text.paint(cx);
+        }
+        Shown::Block => {
+            if let Some(g) = me.glyph {
+                let ink = cx.tokens().color.fg_tertiary;
+                cx.glyph(me.glyph_r, g, ink);
+            }
             me.text.paint(cx);
             if let Some(h) = &me.hint {
                 h.paint(cx);
             }
-        }
-        Shown::Denied | Shown::Offline => {
-            let (radius, fill) = (cx.px(cx.tokens().radius.s), cx.tokens().color.fill_control);
-            cx.fill(me.banner, radius, fill);
-            if me.shown == Shown::Denied {
-                let ink = cx.tokens().color.fg_secondary;
-                cx.glyph(me.lock, Glyph::Lock, ink);
-            }
-            me.text.paint(cx);
             for (b, _) in &me.buttons {
                 b.paint(cx);
             }
@@ -237,7 +329,8 @@ pub fn paint_state(s: &FilesScreen, page: &Page, r: RectP, cx: &mut PaintCx) {
     }
 }
 
-/// The banners' buttons: Retry navigates again, Back goes back, Open in File Explorer hands the folder off.
+/// The state's buttons: Retry navigates again, Back goes back, Open in File Explorer hands the folder off, Clear
+/// takes the search (or the families) away.
 pub fn state_event(s: &mut FilesScreen, cx: &mut EventCx, ev: &Event) -> Option<Reply> {
     let mut hit = None;
     for (b, act) in s.states.buttons.iter_mut() {
@@ -250,5 +343,13 @@ pub fn state_event(s: &mut FilesScreen, cx: &mut EventCx, ev: &Event) -> Option<
         Act::Retry => window::cmd(s, cx, Cmd::Refresh),
         Act::Back => window::cmd(s, cx, Cmd::Back),
         Act::OpenInExplorer => open::hand_off_current(s, cx),
+        Act::ClearSearch => {
+            if s.tabs.active().search.text.is_empty() {
+                tab::show_all_families(s, cx);
+            } else {
+                tab::clear_search(s, cx);
+            }
+            Reply::Relayout
+        }
     })
 }

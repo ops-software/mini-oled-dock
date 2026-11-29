@@ -1,0 +1,34 @@
+TabList
+  Tab "documents" [focusable, selected]
+    Button "Chiudi scheda"
+  Button "Nuova scheda" [focusable]
+Button "Indietro · Alt+←" [disabled]
+Button "Avanti · Alt+→" [disabled]
+Button "Su a made-up · Alt+↑" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] "rep"
+  Button "Cancella"
+Toolbar "Percorso"
+  Link "C:" [focusable]
+  Button "Sottocartelle"
+  Link "made-up" [focusable]
+  Button "Sottocartelle"
+  Link "documents" [focusable]
+  Button "Sottocartelle"
+  Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [disabled]
+  Button "Copia" [disabled]
+  Button "Incolla" [disabled]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
+ColumnHeader "Nome" [focusable]
+ColumnHeader "Ultima modifica" [focusable]
+ColumnHeader "Tipo" [focusable]
+ColumnHeader "Dimensione" [focusable]
+Table "Nome" 1 of 2
+  Row "report-final-v2.pdf" [focusable] 1 of 2
+  Row "report-final-v3.pdf" [focusable] 2 of 2
+Label "384 GB liberi di 1,81 TB"
+Label "System (C:)"
+Label "2 di 9 elementi"

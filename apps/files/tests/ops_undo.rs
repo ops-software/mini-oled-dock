@@ -432,7 +432,7 @@ fn disposable_undo_recycle_restores() {
         let evs: Vec<OpEvt> = rx.try_iter().collect();
         assert_eq!((end.result, end.failed), (OpResult::Done, 0), "{evs:?}");
         assert_eq!(root.hash("a.txt"), common::temp::fnv1a64(b"a"));
-        assert!(!record.exists(), "the $I record left the bin with its item");
+        assert!(!record.exists(), "the $I record left the bin with its item: {evs:?}");
     } else {
         assert_eq!(finished_undo(&evs), Some(UndoKind::OpenRecycleBin));
         assert_eq!(check(&rec, &OsFs), Ok(UndoKind::OpenRecycleBin), "FS-3 g not green: the bin opens");

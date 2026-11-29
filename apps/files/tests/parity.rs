@@ -491,7 +491,72 @@ row!(rename, Cmd::Rename, Parity::Same, [], |w: &mut Win, _k: &str| {
 
 row!(new_folder, Cmd::NewFolder, Parity::Same, ["Ctrl+Shift+N"], |w: &mut Win, k: &str| {
     w.key(k);
-    assert_eq!(w.calls(), [OpsCall::NewFolder(w.dir(), "New folder".into())]);
+    let gate = files_engine::gate::REAL_DATA_MUTATIONS;
+    if files_engine::toolmenus::new_folder_why(None, gate, files_engine::toolmenus::NEW_FOLDER_LIVE).is_some() {
+        // New folder waits for its own switch: the notice, nothing asked.
+        assert!(w.calls().is_empty(), "{k}");
+        assert!(w.has_label("Not available in this alpha: use File Explorer"), "{k}: {}", w.h.a11y_dump());
+    } else {
+        assert_eq!(w.calls(), [OpsCall::NewFolder(w.dir(), "New folder".into())]);
+    }
+});
+
+/// The clipboard commands as the build ships them: while their switch waits, the chord answers with the notice and its
+/// button and asks for nothing; once it is on, Copy and Cut put the selection on the clipboard and Paste asks for a copy
+/// into the folder.
+fn clipboard_row(w: &mut Win, k: &str) {
+    if std::hint::black_box(files_engine::gate::PASTE_LIVE) {
+        clipboard_live(w, k);
+    } else {
+        clipboard_waits(w, k);
+    }
+}
+
+fn clipboard_live(w: &mut Win, k: &str) {
+    let notes = std::path::PathBuf::from(format!(r"{}\notes.txt", w.dir().to_string_lossy()));
+    w.on_notes();
+    if k == "Ctrl+V" {
+        let c = w.h.clipboard();
+        (c.files, c.paths, c.effect, c.seq) = (true, vec![notes], oled_ui::DropEffect::Copy, c.seq + 1);
+        w.key(k);
+        assert_eq!(w.calls(), [OpsCall::Copy(vec![w.item("notes.txt")], w.dir())], "{k}");
+        return;
+    }
+    w.key(k);
+    assert!(w.calls().is_empty(), "{k}: the clipboard only");
+    assert_eq!(w.h.clipboard().paths, [notes], "{k}");
+    let effect = if k == "Ctrl+X" { oled_ui::DropEffect::Move } else { oled_ui::DropEffect::Copy };
+    assert_eq!(w.h.clipboard().effect, effect, "{k}");
+}
+
+/// The clipboard commands wait for their switch: the chord answers with the notice and its button, and asks for nothing.
+fn clipboard_waits(w: &mut Win, k: &str) {
+    w.fs().shared().paste_live.set(false);
+    w.on_notes();
+    w.key(k);
+    assert!(w.calls().is_empty(), "{k}: an operation was asked");
+    assert!(w.execs().is_empty(), "{k}: the shell was asked");
+    assert!(w.h.clipboard().text.is_none(), "{k}: the clipboard was written");
+    assert!(w.has_label("Not available in this alpha: use File Explorer"), "{k}: {}", w.h.a11y_dump());
+    assert!(w.h.a11y_dump().contains("Open \u{2197}"), "{k}: the notice offers File Explorer");
+}
+
+row!(cut, Cmd::Cut, Parity::Same, ["Ctrl+X"], clipboard_row);
+
+row!(copy, Cmd::Copy, Parity::Same, ["Ctrl+C"], clipboard_row);
+
+row!(paste, Cmd::Paste, Parity::Same, ["Ctrl+V"], clipboard_row);
+
+row!(focus_search, Cmd::FocusSearch, Parity::Same, ["Ctrl+F", "Ctrl+E", "F3"], |w: &mut Win, k: &str| {
+    assert_ne!(w.focused(), Some(w.fs().toolbar().search().field_node()), "{k}: not there before");
+    w.key(k);
+    assert_eq!(w.focused(), Some(w.fs().toolbar().search().field_node()), "{k}: the keyboard is in the search field");
+});
+
+row!(details_pane, Cmd::DetailsPane, Parity::Same, ["Alt+Shift+P"], |w: &mut Win, k: &str| {
+    let before = w.fs().shared().opts.borrow().details_pane;
+    w.key(k);
+    assert_eq!(w.fs().shared().opts.borrow().details_pane, !before, "{k}: the pane switch flips");
 });
 
 row!(copy_path, Cmd::CopyPath, Parity::Same, ["Ctrl+Shift+C"], |w: &mut Win, k: &str| {
@@ -511,7 +576,9 @@ row!(recycle, Cmd::Recycle, Parity::Same, ["Del", "Ctrl+D"], |w: &mut Win, k: &s
 row!(delete_permanent, Cmd::DeletePermanent, Parity::Ours, ["Shift+Del"], |w: &mut Win, k: &str| {
     w.on_notes();
     w.key(k);
-    assert_eq!(w.calls(), [OpsCall::DeletePermanent(vec![w.item("notes.txt")])]);
+    assert!(w.calls().is_empty(), "{k}: the bar asks first");
+    w.key("Enter");
+    assert_eq!(w.calls(), [OpsCall::DeletePermanent(vec![w.item("notes.txt")])], "{k}: then its Enter");
 });
 
 row!(undo, Cmd::Undo, Parity::Same, ["Ctrl+Z"], |w: &mut Win, k: &str| {
@@ -568,6 +635,7 @@ row!(ops_flyout, Cmd::OpsFlyout, Parity::Ours, ["Ctrl+J"], |w: &mut Win, k: &str
     // The flyout lists operations: one is running.
     w.on_notes();
     w.key("Shift+Del");
+    w.key("Enter");
     w.f.ops.emit(OpsEvent::Evt(OpEvt::Started { op: OpId(1), kind: OpKind::DeletePermanent, items: 1, bytes: 0 }));
     w.pump();
     w.key(k);
@@ -629,15 +697,12 @@ fn verify_rows_are_exactly_the_planned_ones() {
 #[test]
 fn unbound_chords_reach_no_command() {
     let unbound = [
-        "Ctrl+C",
-        "Ctrl+X",
-        "Ctrl+V",
         "F7",
         "F8",
         "F9",
         "F11",
         "F12",
-        "Ctrl+E",
+        "Ctrl+Alt+E",
         "Ctrl+G",
         "Ctrl+K",
         "Ctrl+O",
@@ -650,7 +715,7 @@ fn unbound_chords_reach_no_command() {
         "Alt+X",
         "Ctrl+Alt+Z",
     ];
-    assert_eq!(unbound.len(), 20);
+    assert_eq!(unbound.len(), 17);
     let mut w = win();
     w.key("Down");
     let before = (w.here(), w.tabs(), w.selected(), w.focused());

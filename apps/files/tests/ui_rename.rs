@@ -8,10 +8,11 @@ use files_engine::fakes::{self, Fakes, OpsCall};
 use files_engine::keys::Cmd;
 use files_engine::listing::WidePath;
 use files_engine::model::ViewOpts;
+use files_engine::ops_client::OpsError;
 use files_engine::rename;
 use files_engine::tr::{k, t};
 use files_engine::window::{FilesScreen, STARTUP_TAB};
-use oled_trust::frame::files::{Location, OpId};
+use oled_trust::frame::files::{Location, OpId, Refusal};
 use oled_ui::harness::Harness;
 use oled_ui::host::AppMsg;
 use oled_ui::{Event, EventCx, LayoutCx, PaintCx, Reply, Screen, SizeL, SizeP, Tokens, UiLang};
@@ -238,8 +239,8 @@ fn commit_sends_rename_through_gate() {
     w.h.type_text("report-final-v3").key("Enter");
     assert!(!w.renaming());
     assert_eq!(w.calls(), [OpsCall::Rename(w.at("report-final-v2.pdf"), "report-final-v3.pdf".into())]);
-    // A folder outside the test roots: the gate refuses, nothing is sent, the window says so.
-    // (the neighbour stays closed after a Tab: see tab_after_refused_request_keeps_neighbour_closed)
+    // A folder outside the test roots: no field and the not-available notice while real data is off.
+    // (the neighbour stays closed after a refused Tab: see tab_after_refused_request_keeps_neighbour_closed)
     let f = Fakes::new();
     let outside = wp(r"C:\mod-files-made-up\projects");
     f.enumr.queue(&outside, fakes::listing(&[("a.txt", false, 1, fakes::FT_2026_11_21)]));
@@ -250,9 +251,21 @@ fn commit_sends_rename_through_gate() {
     h.render();
     f.pump(&mut h, 1);
     h.render();
-    h.key("Down").key("F2").type_text("b").key("Enter");
-    assert!(f.ops.calls().is_empty());
-    assert!(h.a11y_dump().contains(&*t(k::FILES_OPS_PREVIEW_GATE, UiLang::EN)), "the gate's notice");
+    h.key("Down").key("F2");
+    if files_engine::gate::REAL_DATA_MUTATIONS {
+        // Real data on: the field opens and the rename reaches the helper (here the recorder).
+        h.type_text("b").key("Enter");
+        assert_eq!(f.ops.calls(), [OpsCall::Rename(wp(r"C:\mod-files-made-up\projects\a.txt"), "b.txt".into())]);
+    } else {
+        // Files may not change here: F2 opens no field and says so, with File Explorer; nothing is sent.
+        assert!(!h.screen().s.tabs().active().table.is_renaming());
+        assert!(h.a11y_dump().contains(&*t(k::FILES_MENU_NOT_IN_BETA, UiLang::EN)), "the notice: {}", h.a11y_dump());
+        h.type_text("b").key("Enter");
+        assert!(f.ops.calls().is_empty());
+        // Ctrl+Shift+N says the same, and makes nothing.
+        h.key("Ctrl+Shift+N");
+        assert!(f.ops.calls().is_empty());
+    }
 }
 
 #[test]
@@ -273,23 +286,14 @@ fn tab_moves_to_next() {
 
 #[test]
 fn tab_after_refused_request_keeps_neighbour_closed() {
-    let f = Fakes::new();
-    let outside = wp(r"C:\mod-files-made-up\projects");
-    f.enumr.queue(
-        &outside,
-        fakes::listing(&[("a.txt", false, 1, fakes::FT_2026_11_21), ("b.txt", false, 1, fakes::FT_2026_11_21)]),
-    );
-    let shared = f.shared(UiLang::EN);
-    let tab = shared.new_tab();
-    let s = FilesScreen::new(shared, 1, Location::Fs(outside), None, tab);
-    let mut h = Harness::new(Runner { s }, SizeL { w: 800, h: 500 }, 96, Tokens::oled());
-    h.render();
-    f.pump(&mut h, 1);
-    h.render();
-    h.key("Down").key("F2").type_text("c").key("Tab");
-    assert!(f.ops.calls().is_empty());
-    let field = h.screen_mut().s.tabs_mut().active_mut().table.rename_field_mut().expect("the refused field is open");
-    assert_eq!(field.text(), "c.txt", "its own row, not the neighbour");
+    // The helper refuses the rename (a place it never changes): the field stays on its own row after a Tab.
+    let mut w = win();
+    w.f.ops.set_fail(Some(OpsError::Refused(Refusal::Root)));
+    w.begin("notes.txt");
+    w.h.type_text("c").key("Tab");
+    assert_eq!(w.calls(), [OpsCall::Rename(w.at("notes.txt"), "c.txt".into())], "the one call, refused");
+    assert!(w.renaming(), "the refused field is open");
+    assert_eq!(w.field().0, "c.txt", "its own row, not the neighbour");
 }
 
 #[test]
@@ -371,9 +375,24 @@ fn hidden_extension_comes_back() {
 
 // ---- F3.8
 
+/// New folder waits for its own switch in this build: Ctrl+Shift+N shows the notice and asks for nothing.
+fn new_folder_waits(w: &mut Win) -> bool {
+    let gate = files_engine::gate::REAL_DATA_MUTATIONS;
+    let waits = files_engine::toolmenus::new_folder_why(None, gate, files_engine::toolmenus::NEW_FOLDER_LIVE).is_some();
+    if waits {
+        w.h.key("Ctrl+Shift+N");
+        assert!(w.calls().is_empty());
+        assert!(w.dump().contains(&*t(k::FILES_MENU_NOT_IN_BETA, UiLang::EN)), "{}", w.dump());
+    }
+    waits
+}
+
 #[test]
 fn new_folder_picks_free_name() {
     let mut w = win_over("ui_rename_nf", &[("New folder", true), ("a.txt", false)], false);
+    if new_folder_waits(&mut w) {
+        return;
+    }
     w.h.key("Ctrl+Shift+N");
     assert_eq!(w.calls(), [OpsCall::NewFolder(wp(&w.root.path().to_string_lossy()), "New folder (2)".into())]);
     let mut w = win_over("ui_rename_nf2", &[("a.txt", false)], false);
@@ -384,6 +403,9 @@ fn new_folder_picks_free_name() {
 #[test]
 fn created_row_enters_rename() {
     let mut w = win_over("ui_rename_cr", &[("a.txt", false)], false);
+    if new_folder_waits(&mut w) {
+        return;
+    }
     w.h.key("Ctrl+Shift+N");
     // The host made it and the listing shows it: the change reaches the window as live::own_changes passes it.
     let dir = wp(&w.root.path().to_string_lossy());

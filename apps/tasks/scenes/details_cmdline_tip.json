@@ -1,0 +1,474 @@
+{
+ "size": [
+  1700,
+  620
+ ],
+ "machine": {
+  "logical_cpus": 16,
+  "total_phys": 34359738368,
+  "mem_load": 52,
+  "commit_pct": 40,
+  "cpu_pct": 18,
+  "dpc_irq_pct": 1.4
+ },
+ "ticks": 2,
+ "mode": "grouped",
+ "procs": [
+  {
+   "pid": 0,
+   "created": 0,
+   "parent": 0,
+   "session": 0,
+   "image": "",
+   "path": null,
+   "cpu": [
+    60
+   ],
+   "ws_private": 10486,
+   "io": [
+    0
+   ],
+   "threads": 16,
+   "handles": 0,
+   "base_prio": 8
+  },
+  {
+   "pid": 4,
+   "created": 133500000000004000,
+   "parent": 0,
+   "session": 0,
+   "image": "System",
+   "path": "C:\\Windows\\System32\\ntoskrnl.exe",
+   "cpu": [
+    0.4
+   ],
+   "ws_private": 209715,
+   "io": [
+    5000
+   ],
+   "threads": 176,
+   "handles": 3120,
+   "base_prio": 8
+  },
+  {
+   "pid": 1000,
+   "created": 133500000001000000,
+   "parent": 0,
+   "session": 1,
+   "image": "explorer.exe",
+   "path": "C:\\Windows\\explorer.exe",
+   "cpu": [
+    0.3
+   ],
+   "ws_private": 188743680,
+   "io": [
+    3000
+   ],
+   "threads": 61,
+   "handles": 3401,
+   "base_prio": 8
+  },
+  {
+   "pid": 2000,
+   "created": 133500000002000000,
+   "parent": 1000,
+   "session": 1,
+   "image": "ember.exe",
+   "path": "C:\\Program Files\\Ember\\ember.exe",
+   "cpu": [
+    6.5
+   ],
+   "ws_private": 220200960,
+   "io": [
+    42000
+   ],
+   "threads": 34,
+   "handles": 880,
+   "base_prio": 8
+  },
+  {
+   "pid": 2010,
+   "created": 133500000002010000,
+   "parent": 2000,
+   "session": 1,
+   "image": "ember.exe",
+   "path": "C:\\Program Files\\Ember\\ember.exe",
+   "cpu": [
+    12.2
+   ],
+   "ws_private": 335544320,
+   "io": [
+    8000
+   ],
+   "threads": 22,
+   "handles": 540,
+   "base_prio": 8
+  },
+  {
+   "pid": 2020,
+   "created": 133500000002020000,
+   "parent": 2000,
+   "session": 1,
+   "image": "ember.exe",
+   "path": "C:\\Program Files\\Ember\\ember.exe",
+   "cpu": [
+    2.1
+   ],
+   "ws_private": 492830720,
+   "io": [
+    1000
+   ],
+   "threads": 17,
+   "handles": 410,
+   "base_prio": 8
+  },
+  {
+   "pid": 2030,
+   "created": 133500000002030000,
+   "parent": 2000,
+   "session": 1,
+   "image": "ember.exe",
+   "path": "C:\\Program Files\\Ember\\ember.exe",
+   "cpu": [
+    0.2
+   ],
+   "ws_private": 96468992,
+   "io": [
+    0
+   ],
+   "threads": 12,
+   "handles": 260,
+   "base_prio": 8
+  },
+  {
+   "pid": 2040,
+   "created": 133500000002040000,
+   "parent": 2000,
+   "session": 1,
+   "image": "ember_report.exe",
+   "path": "C:\\Program Files\\Ember\\ember_report.exe",
+   "cpu": [
+    0
+   ],
+   "ws_private": 6291456,
+   "io": [
+    0
+   ],
+   "threads": 4,
+   "handles": 90,
+   "base_prio": 8
+  },
+  {
+   "pid": 3000,
+   "created": 133500000003000000,
+   "parent": 1000,
+   "session": 1,
+   "image": "prism.exe",
+   "path": "C:\\Program Files\\Prism\\prism.exe",
+   "cpu": [
+    1.5
+   ],
+   "ws_private": 167772160,
+   "io": [
+    9000
+   ],
+   "threads": 12,
+   "handles": 230,
+   "base_prio": 8
+  },
+  {
+   "pid": 5000,
+   "created": 133500000005000000,
+   "parent": 4,
+   "session": 0,
+   "image": "svchost.exe",
+   "path": "C:\\Windows\\System32\\svchost.exe",
+   "cpu": [
+    0.1
+   ],
+   "ws_private": 25165824,
+   "io": [
+    2000
+   ],
+   "threads": 14,
+   "handles": 480,
+   "base_prio": 8
+  },
+  {
+   "pid": 5100,
+   "created": 133500000005100000,
+   "parent": 4,
+   "session": 0,
+   "image": "svchost.exe",
+   "path": "C:\\Windows\\System32\\svchost.exe",
+   "cpu": [
+    0
+   ],
+   "ws_private": 15728640,
+   "io": [
+    0
+   ],
+   "threads": 9,
+   "handles": 310,
+   "base_prio": 8
+  },
+  {
+   "pid": 6000,
+   "created": 133500000006000000,
+   "parent": 1000,
+   "session": 1,
+   "image": "harbor.exe",
+   "path": "C:\\Program Files\\Harbor\\harbor.exe",
+   "cpu": [
+    0
+   ],
+   "ws_private": 60817408,
+   "io": [
+    0
+   ],
+   "threads": 7,
+   "handles": 150,
+   "base_prio": 6
+  },
+  {
+   "pid": 7000,
+   "created": 133500000007000000,
+   "parent": 1000,
+   "session": 1,
+   "image": "quill.exe",
+   "path": "C:\\Program Files\\Quill\\quill.exe",
+   "cpu": [
+    0
+   ],
+   "ws_private": 241172480,
+   "io": [
+    0
+   ],
+   "threads": 13,
+   "handles": 220,
+   "base_prio": 8
+  },
+  {
+   "pid": 8000,
+   "created": 133500000008000000,
+   "parent": 1000,
+   "session": 1,
+   "image": "syncer.exe",
+   "path": "C:\\Program Files\\Syncer\\syncer.exe",
+   "cpu": [
+    0.1
+   ],
+   "ws_private": 47185920,
+   "io": [
+    3000
+   ],
+   "threads": 8,
+   "handles": 270,
+   "base_prio": 13
+  },
+  {
+   "pid": 9000,
+   "created": 133500000009000000,
+   "parent": 1000,
+   "session": 1,
+   "image": "nova.exe",
+   "path": "C:\\Program Files\\Nova\\nova.exe",
+   "cpu": [
+    0.3
+   ],
+   "ws_private": 35651584,
+   "io": [
+    0
+   ],
+   "threads": 6,
+   "handles": 140,
+   "base_prio": 8
+  }
+ ],
+ "windows": [
+  {
+   "pid": 1000,
+   "identity": "explorer-id"
+  },
+  {
+   "pid": 2000,
+   "identity": "ember-id"
+  },
+  {
+   "pid": 3000,
+   "identity": "prism-id"
+  },
+  {
+   "pid": 6000,
+   "identity": "harbor-id"
+  },
+  {
+   "pid": 7000,
+   "identity": "quill-id",
+   "hung": true
+  }
+ ],
+ "hung_s": 30,
+ "names": {
+  "explorer-id": "File Explorer",
+  "ember-id": "Ember",
+  "prism-id": "Prism",
+  "harbor-id": "Harbor",
+  "quill-id": "Quill",
+  "c:\\windows\\explorer.exe": "File Explorer",
+  "c:\\program files\\ember\\ember.exe": "Ember",
+  "c:\\program files\\prism\\prism.exe": "Prism",
+  "c:\\program files\\harbor\\harbor.exe": "Harbor",
+  "c:\\program files\\quill\\quill.exe": "Quill",
+  "c:\\program files\\syncer\\syncer.exe": "Syncer",
+  "c:\\program files\\nova\\nova.exe": "Nova"
+ },
+ "services": [
+  {
+   "pid": 5000,
+   "name": "LocalSvc",
+   "display": "Local Service Host"
+  },
+  {
+   "pid": 5100,
+   "name": "NetSvc",
+   "display": "Network Service Host"
+  }
+ ],
+ "collapsed": {
+  "windows": false
+ },
+ "page": "details",
+ "facts": [
+  {
+   "pid": 4,
+   "user": "SYSTEM",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 1000,
+   "user": "Mara",
+   "command_line": "C:\\\\Windows\\\\Explorer.EXE",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 2000,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Ember\\\\ember.exe\"",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 2010,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Ember\\\\ember.exe\" --type=gpu-process --gpu-preferences=UAAAAAAAAADgAAAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 2020,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Ember\\\\ember.exe\" --type=renderer --lang=it --device-scale-factor=1",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 2030,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Ember\\\\ember.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService",
+   "class": "normal",
+   "efficiency": true
+  },
+  {
+   "pid": 2040,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Ember\\\\ember.exe\" --type=crashpad-handler /prefetch:7",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 3000,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Prism\\\\prism.exe\"",
+   "class": "above",
+   "efficiency": false
+  },
+  {
+   "pid": 5000,
+   "user": "SERVIZIO LOCALE",
+   "command_line": "C:\\\\Windows\\\\system32\\\\svchost.exe -k LocalService -p",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 5100,
+   "user": "SERVIZIO DI RETE",
+   "command_line": "C:\\\\Windows\\\\system32\\\\svchost.exe -k NetworkService -p",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 6000,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Harbor\\\\harbor.exe\" --quiet",
+   "class": "below",
+   "efficiency": true
+  },
+  {
+   "pid": 7000,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Quill\\\\quill.exe\"",
+   "class": "normal",
+   "efficiency": false
+  },
+  {
+   "pid": 8000,
+   "user": "Mara",
+   "command_line": "\"C:\\\\Program Files\\\\Syncer\\\\syncer.exe\" --profile=\"C:\\\\Users\\\\Mara\\\\AppData\\\\Roaming\\\\Syncer\\\\profiles\\\\default\" --watch=\"D:\\\\Projects\\\\Archive\\\\2026\" --log-level=verbose --retry=5 --background",
+   "class": "high",
+   "efficiency": false
+  },
+  {
+   "pid": 9000,
+   "unavailable": true
+  }
+ ],
+ "details_columns": [
+  {
+   "id": "name",
+   "width": 200,
+   "visible": true
+  },
+  {
+   "id": "pid",
+   "width": 72,
+   "visible": true
+  },
+  {
+   "id": "user",
+   "width": 140,
+   "visible": true
+  },
+  {
+   "id": "cpu",
+   "width": 80,
+   "visible": true
+  },
+  {
+   "id": "memory",
+   "width": 100,
+   "visible": true
+  },
+  {
+   "id": "command_line",
+   "width": 320,
+   "visible": true
+  }
+ ],
+ "input": [
+  "hover 1300,440",
+  "advance 1500"
+ ]
+}

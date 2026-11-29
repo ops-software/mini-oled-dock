@@ -6,6 +6,7 @@ pub mod need;
 pub mod paths;
 pub mod services;
 pub mod sys;
+pub mod sysinfo;
 pub mod trace;
 pub mod windows;
 
@@ -86,6 +87,7 @@ mod tests {
             services_error: None,
             error: None,
             tick_us: 0,
+            sys_extra: None,
         };
         assert_eq!(f.windows.len(), 1);
         let _ = (

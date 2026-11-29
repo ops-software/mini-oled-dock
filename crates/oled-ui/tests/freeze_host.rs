@@ -182,9 +182,11 @@ fn signatures_are_frozen() {
         MenuItem::Separator,
     ];
     let _s = ToastSpec { text: Cow::Borrowed("x"), action: None, progress: Some(0.5), hold_ms: None };
-    let mut fake = FakeClipboard { text: None, files: false };
+    let mut fake = FakeClipboard { text: None, files: false, paths: Vec::new(), effect: DropEffect::Copy, seq: 0 };
     let c: &mut dyn Clipboard = &mut fake;
     let _ = (c.text(), c.set_text("x"), c.has_files());
+    let _: (Option<ClipFiles>, bool, u32, bool) =
+        (c.files(), c.set_files(&[std::path::PathBuf::from("x")], DropEffect::Move), c.sequence(), c.clear_if(0));
     cx_signatures();
     // ---- screen (2.5)
     let _o: Option<Box<dyn Screen>> = Some(Box::new(Two::new()));

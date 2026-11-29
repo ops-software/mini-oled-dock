@@ -1,0 +1,57 @@
+TabList
+  Tab "tools" [focusable, selected]
+    Button "Close tab"
+  Button "New tab" [focusable]
+Button "Back · Alt+←" [disabled]
+Button "Forward · Alt+→" [disabled]
+Button "Up to made-up · Alt+↑" [focusable]
+SearchInput "Search this folder" [focusable] ""
+Toolbar "Path"
+  Link "C:" [focusable]
+  Button "Subfolders"
+  Link "made-up" [focusable]
+  Button "Subfolders"
+  Link "tools" [focusable]
+  Button "Subfolders"
+  Button "Refresh" [focusable]
+Toolbar "New"
+  Button "New" [focusable, expandable]
+  Button "Cut" [focusable]
+  Button "Copy" [focusable]
+  Button "Paste" [disabled]
+  Button "Rename" [focusable]
+  Button "Delete" [focusable]
+  Button "Sort" [focusable, expandable]
+  Button "More" [focusable, expandable]
+  Button "Details" [focusable]
+Tree
+  TreeItem "Home" [focusable] level 1
+  Label "This PC"
+  TreeItem "System (C:)" [focusable, expandable] level 1
+  TreeItem "Data (D:)" [focusable, expandable] level 1
+  Label "Network"
+  TreeItem "Share (Z:)" [focusable, expandable] level 1
+  TreeItem "\\\\made-up-server\\projects" [focusable, expandable] level 1
+  TreeItem "Network" [focusable] level 1
+  TreeItem "Recycle Bin" [focusable] level 1
+Splitter "Resize panes" [focusable] 28%
+ColumnHeader "Name" [focusable]
+ColumnHeader "Date modified" [focusable]
+ColumnHeader "Type" [focusable]
+ColumnHeader "Size" [focusable]
+Table "Name" 1 of 11
+  Row "hidden-folder" [focusable, selected] 1 of 11
+  Row "app-ready.exe" [focusable] 2 of 11
+  Row "app-waiting.exe" [focusable] 3 of 11
+  Row "cursor.cur" [focusable] 4 of 11
+  Row "hidden-notes.txt" [focusable] 5 of 11
+  Row "installer.msi" [focusable] 6 of 11
+  Row "moved-report.pdf" [focusable] 7 of 11
+  Row "readme" [focusable] 8 of 11
+  Row "shortcut-ready.lnk" [focusable] 9 of 11
+  Row "shortcut-waiting.lnk" [focusable] 10 of 11
+  Row "site.url" [focusable] 11 of 11
+Label "384 GB free of 1.81 TB"
+Label "System (C:)"
+Label "11 items"
+Label "1 selected"

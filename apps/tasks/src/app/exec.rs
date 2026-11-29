@@ -1,8 +1,12 @@
 //! The executor (T3.7): Close, End, End now, End process tree and Reopen run on an act thread, every key re-checked
 //! immediately before it is touched. The types, the Executor trait and the RecordingExecutor are TF0's; the order of
-//! a kill list and its checks run over the Os trait, so tests drive them with a fake.
+//! a kill list and its checks run over the Os trait, so tests drive them with a fake. Priority, efficiency mode, their
+//! undo and the restart of Windows Explorer are tune's, run on act threads of the same kind.
+
+pub mod tune;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use oled_sys::admin::policy::{descendants, HelperFacts, ProcEdge, TargetFacts};
@@ -22,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
 };
 
+use self::tune::{RestartOutcome, RestartRefusal, RestartReq, TuneBatch, TuneDone, TuneOutcome, UndoBook, UndoEntry};
 use super::access::{self, Refusal, ACCESS_DENIED};
 use super::launch::Launcher;
 use crate::model::classify::{path_class, PathClass};
@@ -85,17 +90,51 @@ pub struct ActionDone {
 /// The UI's one way to act on processes.
 pub trait Executor: Send + Sync {
     fn submit(&self, b: Batch);
+
+    /// Priority, efficiency mode, their restore or a read (tune::run) off the UI thread; one TuneDone::Process per
+    /// target comes back through the proxy. An executor that runs nothing drops it.
+    fn tune(&self, b: TuneBatch) {
+        let _ = b;
+    }
+
+    /// The restart of Windows Explorer (tune::restart) off the UI thread; its TuneDone::Explorer comes back through the
+    /// proxy. An executor that runs nothing drops it.
+    fn restart_explorer(&self, r: RestartReq) {
+        let _ = r;
+    }
+
+    /// What this session changed on `key` and can put back (the undo book); None when nothing, and by default.
+    fn undo_entry(&self, key: ProcKey) -> Option<UndoEntry> {
+        let _ = key;
+        None
+    }
 }
 
-/// Keeps every batch and runs nothing; every Harness test and scene.
+/// Keeps every batch and runs nothing; every Harness test and scene. Its book answers undo_entry, so a scene can show
+/// what a session changed.
 #[derive(Default)]
 pub struct RecordingExecutor {
     pub batches: Mutex<Vec<Batch>>,
+    pub tunes: Mutex<Vec<TuneBatch>>,
+    pub restarts: Mutex<Vec<RestartReq>>,
+    pub book: Mutex<UndoBook>,
 }
 
 impl Executor for RecordingExecutor {
     fn submit(&self, b: Batch) {
         self.batches.lock().unwrap_or_else(|p| p.into_inner()).push(b);
+    }
+
+    fn tune(&self, b: TuneBatch) {
+        self.tunes.lock().unwrap_or_else(|p| p.into_inner()).push(b);
+    }
+
+    fn restart_explorer(&self, r: RestartReq) {
+        self.restarts.lock().unwrap_or_else(|p| p.into_inner()).push(r);
+    }
+
+    fn undo_entry(&self, key: ProcKey) -> Option<UndoEntry> {
+        self.book.lock().unwrap_or_else(|p| p.into_inner()).get(key).copied()
     }
 }
 
@@ -110,6 +149,8 @@ pub const INVALID_WINDOW: u32 = 1400;
 
 /// The act thread's stack: a kill list needs little (its buffers are on the heap).
 const ACT_STACK: usize = 64 * 1024;
+/// A tune batch or a restart: the token and snapshot reads keep their buffers on the heap too, with room to spare.
+const TUNE_STACK: usize = 128 * 1024;
 /// Reopen calls ShellExecuteExW, which loads shell extensions on the calling thread: the stack they expect.
 const REOPEN_STACK: usize = 1024 * 1024;
 
@@ -330,15 +371,42 @@ pub struct Win32Executor {
     launcher: Arc<dyn Launcher>,
     proxy: Mutex<Option<Proxy>>,
     system_root: String,
+    /// This session's undo book: tune threads write it, the UI reads it (undo_entry); no system call is made while it
+    /// is locked.
+    book: Arc<Mutex<UndoBook>>,
+    /// One tune batch at a time, so each one starts from the book the last one left.
+    tune_turn: Arc<Mutex<()>>,
+    /// A restart of Windows Explorer is running.
+    restarting: Arc<AtomicBool>,
 }
 
 impl Win32Executor {
     pub fn new(l: Arc<dyn Launcher>) -> Arc<Self> {
-        Arc::new(Win32Executor { launcher: l, proxy: Mutex::new(None), system_root: windows_dir() })
+        Arc::new(Win32Executor {
+            launcher: l,
+            proxy: Mutex::new(None),
+            system_root: windows_dir(),
+            book: Arc::new(Mutex::new(UndoBook::default())),
+            tune_turn: Arc::new(Mutex::new(())),
+            restarting: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     pub fn attach(&self, p: Proxy) {
         *self.proxy.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+    }
+
+    fn proxy(&self) -> Option<Proxy> {
+        self.proxy.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// Clears the restart flag when the restart's thread ends, however it ends.
+struct Restarting(Arc<AtomicBool>);
+
+impl Drop for Restarting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -377,6 +445,84 @@ impl Executor for Win32Executor {
                 }
             }
         }
+    }
+
+    /// The batch on its own thread, after the one before it: the book is copied out, worked on with no lock held while
+    /// the system is called, and put back. Each target comes back as a TuneDone; when the thread cannot start, every
+    /// member comes back as Failed.
+    fn tune(&self, b: TuneBatch) {
+        let proxy = self.proxy();
+        let failed: Vec<TuneDone> = b
+            .targets
+            .iter()
+            .map(|t| TuneDone::Process {
+                row: t.row,
+                verb: b.verb,
+                members: t.members.iter().map(|&k| (k, TuneOutcome::Failed(NOT_ENOUGH_MEMORY))).collect(),
+            })
+            .collect();
+        let (book, turn, root, to_ui) =
+            (Arc::clone(&self.book), Arc::clone(&self.tune_turn), self.system_root.clone(), proxy.clone());
+        let spawned = std::thread::Builder::new().name("tasks-act".into()).stack_size(TUNE_STACK).spawn(move || {
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            let mut work = book.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let done = tune::run(&mut tune::Win32Tune::new(), &b, &mut work, &root);
+            *book.lock().unwrap_or_else(|e| e.into_inner()) = work;
+            let (mut keys, mut made) = (0usize, 0usize);
+            for d in &done {
+                if let TuneDone::Process { members, .. } = d {
+                    keys += members.len();
+                    made += members.iter().filter(|m| matches!(m.1, TuneOutcome::Done(_))).count();
+                }
+            }
+            oled_sys::log!("tasks: tune {:?}: {keys} keys, {made} done", b.verb);
+            if let Some(p) = to_ui {
+                for d in done {
+                    let _ = p.send(Box::new(d));
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            oled_sys::log!("tasks: no act thread ({e})");
+            if let Some(p) = proxy {
+                for d in failed {
+                    let _ = p.send(Box::new(d));
+                }
+            }
+        }
+    }
+
+    /// The restart on its own thread; a second one while it runs is refused as Busy. Its outcome comes back as a
+    /// TuneDone::Explorer.
+    fn restart_explorer(&self, r: RestartReq) {
+        let proxy = self.proxy();
+        let row = r.row;
+        let send = move |p: Option<Proxy>, outcome: RestartOutcome| {
+            if let Some(p) = p {
+                let _ = p.send(Box::new(TuneDone::Explorer { row, outcome }));
+            }
+        };
+        if self.restarting.swap(true, Ordering::AcqRel) {
+            send(proxy, RestartOutcome::Refused(RestartRefusal::Busy));
+            return;
+        }
+        let flag = Restarting(Arc::clone(&self.restarting));
+        let (root, to_ui) = (self.system_root.clone(), proxy.clone());
+        let spawned = std::thread::Builder::new().name("tasks-act".into()).stack_size(TUNE_STACK).spawn(move || {
+            let outcome = tune::restart(&mut tune::Win32Shell::new(), &r, &root);
+            drop(flag);
+            oled_sys::log!("tasks: restart of the shell: {outcome:?}");
+            send(to_ui, outcome);
+        });
+        if let Err(e) = spawned {
+            oled_sys::log!("tasks: no act thread ({e})");
+            self.restarting.store(false, Ordering::Release);
+            send(proxy, RestartOutcome::Failed(NOT_ENOUGH_MEMORY));
+        }
+    }
+
+    fn undo_entry(&self, key: ProcKey) -> Option<UndoEntry> {
+        self.book.lock().unwrap_or_else(|e| e.into_inner()).get(key).copied()
     }
 }
 

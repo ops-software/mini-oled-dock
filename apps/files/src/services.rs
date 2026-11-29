@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use oled_trust::frame::files::{CallKind, ItemRef, OpId, ReqId, ShellReq};
+use oled_trust::frame::files::{CallKind, Conflicts, ItemRef, OpId, ReqId, ShellReq};
 
 use crate::bg::{Bg, JobFn, Lane};
 use crate::decor::cache::{ClassIconSource, ClassIcons, IconRef, CLASS_ICONS_IN_UI};
@@ -32,6 +32,10 @@ pub trait EnumService {
 
 /// Every change of user files: the ops host through IFileOperation. Only ops_ui::request calls the mutating methods.
 pub trait OpsService {
+    /// A paste: copies of the items into `dest`; a name clash asks in Windows' own dialog.
+    fn copy(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError>;
+    /// A paste of cut items: moved into `dest`; a name clash asks in Windows' own dialog.
+    fn move_to(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError>;
     fn recycle(&self, items: &[ItemRef]) -> Result<OpId, OpsError>;
     fn delete_permanent(&self, items: &[ItemRef]) -> Result<OpId, OpsError>;
     fn rename(&self, item: &WidePath, to: &str) -> Result<OpId, OpsError>;
@@ -209,6 +213,12 @@ impl RealOps {
 }
 
 impl OpsService for RealOps {
+    fn copy(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError> {
+        self.client().copy(items, dest, Conflicts::AskSystem)
+    }
+    fn move_to(&self, items: &[ItemRef], dest: &WidePath) -> Result<OpId, OpsError> {
+        self.client().move_to(items, dest, Conflicts::AskSystem)
+    }
     fn recycle(&self, items: &[ItemRef]) -> Result<OpId, OpsError> {
         self.client().recycle(items)
     }

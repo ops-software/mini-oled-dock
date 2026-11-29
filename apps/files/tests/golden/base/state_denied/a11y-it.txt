@@ -5,10 +5,8 @@ TabList
 Button "Indietro · Alt+←" [disabled]
 Button "Avanti · Alt+→" [disabled]
 Button "Su a documents · Alt+↑" [focusable]
-Button "Nuovo" [focusable]
-Button "Ordina" [focusable]
-Button "Visualizza" [focusable]
-Button "Altro" [focusable]
+Button "Cerca in locked" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] ""
 Toolbar "Percorso"
   Link "C:" [focusable]
   Button "Sottocartelle"
@@ -19,12 +17,21 @@ Toolbar "Percorso"
   Link "locked" [focusable]
   Button "Sottocartelle"
   Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [disabled]
+  Button "Copia" [disabled]
+  Button "Incolla" [disabled]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
 ColumnHeader "Nome" [focusable]
 ColumnHeader "Ultima modifica" [focusable]
 ColumnHeader "Tipo" [focusable]
 ColumnHeader "Dimensione" [focusable]
 Table "Nome" [focusable] 0 of 0
-Button "Indietro" [focusable]
+Label "Non hai accesso a questa cartella"
 Button "Apri in Esplora file" [focusable]
-Label "Non hai l'autorizzazione per aprire questa cartella."
+Button "Indietro" [focusable]
+Label "384 GB liberi di 1,81 TB"
+Label "System (C:)"
 Label "0 elementi"

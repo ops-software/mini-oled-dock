@@ -170,6 +170,11 @@ impl Resolver {
         queued
     }
 
+    /// The queue holds MAX_PENDING requests: the next one is dropped, whatever it is.
+    pub fn is_full(&self) -> bool {
+        self.pending() >= MAX_PENDING
+    }
+
     /// Requests waiting.
     pub fn pending(&self) -> usize {
         lock(&self.shared).queue.len()
@@ -637,6 +642,17 @@ pub struct Identity {
     pub aumid: Option<String>,
 }
 
+/// What the name book knows of a program's icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconState {
+    /// Not answered yet.
+    Pending,
+    /// The bitmap is in the book.
+    Ready,
+    /// The answer was that there is none (kept: never asked again).
+    None,
+}
+
 /// What the UI asks for once per session (see NameBook::first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ask {
@@ -666,6 +682,11 @@ fn icon_bytes(b: &IconBitmap) -> usize {
 
 impl IconStore {
     /// The icon of `id`; counts as drawn.
+    /// Whether an icon is stored (not counted as drawn).
+    pub fn contains(&self, id: IdentityId) -> bool {
+        self.map.contains_key(&id)
+    }
+
     pub fn get(&self, id: IdentityId) -> Option<&IconBitmap> {
         let e = self.map.get(&id)?;
         self.tick.set(self.tick.get() + 1);
@@ -717,8 +738,14 @@ pub struct NameBook {
     publishers: HashMap<ExeId, Box<str>>,
     icons: IconStore,
     asked: HashSet<Ask>,
+    /// Programs the resolver answered with no icon.
+    icon_failed: HashSet<IdentityId>,
     /// Scenes: identity key -> name.
     fixture: HashMap<String, String>,
+    /// Scenes: a program with no answer has none (no resolver runs to give one).
+    fixture_no_icons: bool,
+    /// Scenes: programs whose icon is still to come, whatever the rule above says.
+    fixture_pending: HashSet<IdentityId>,
 }
 
 impl NameBook {
@@ -731,6 +758,21 @@ impl NameBook {
     /// kept as none, so it is not asked again).
     pub fn first(&mut self, a: Ask) -> bool {
         self.asked.insert(a)
+    }
+
+    /// Takes `a` back as not asked, so that the next frame asks again (its request was dropped because the queue was
+    /// full).
+    pub fn unask(&mut self, a: Ask) {
+        self.asked.remove(&a);
+    }
+
+    /// Asks the resolver for `a` once per session: `make` builds the request the first time only. A request dropped
+    /// because the queue is full is not kept as asked, so a later frame retries. A duplicate of a waiting request is kept as asked (unless the queue is full too, then it is
+    /// retried, which costs one more duplicate).
+    pub fn ask(&mut self, resolver: &Resolver, a: Ask, make: impl FnOnce() -> Request, visible: bool) {
+        if self.first(a) && !resolver.request(make(), visible) && resolver.is_full() {
+            self.unask(a);
+        }
     }
 
     pub fn identity(&self, hwnd: isize, pid: u32) -> Option<&Identity> {
@@ -753,6 +795,41 @@ impl NameBook {
     /// The icon of an identity; counts as drawn.
     pub fn icon_of(&self, id: IdentityId) -> Option<&IconBitmap> {
         self.icons.get(id)
+    }
+
+    /// Whether the icon of `id` is here, known to be missing, or still to come.
+    pub fn icon_state(&self, id: IdentityId) -> IconState {
+        if self.icons.contains(id) {
+            IconState::Ready
+        } else if self.fixture_pending.contains(&id) {
+            IconState::Pending
+        } else if self.icon_failed.contains(&id) || self.fixture_no_icons {
+            IconState::None
+        } else {
+            IconState::Pending
+        }
+    }
+
+    /// Scenes: no answer means no icon (nothing runs to answer), instead of the pending look.
+    pub fn set_fixture_no_icons(&mut self, on: bool) {
+        self.fixture_no_icons = on;
+    }
+
+    /// Scenes: the icon of this identity has not come yet.
+    pub fn set_fixture_pending(&mut self, id: IdentityId) {
+        self.fixture_pending.insert(id);
+    }
+
+    /// Scenes: the icon of an identity, as an answer would give it.
+    pub fn set_fixture_icon(&mut self, id: IdentityId, bitmap: Option<IconBitmap>) {
+        match bitmap {
+            Some(b) => {
+                self.icons.insert(id, b);
+            }
+            None => {
+                self.icon_failed.insert(id);
+            }
+        }
     }
 
     pub fn icons(&self) -> &IconStore {
@@ -790,11 +867,18 @@ pub fn on_done(b: &mut NameBook, m: ResolverDone) -> bool {
                     changed |= NameBook::set_name(&mut b.exe_names, e, &name);
                 }
             }
-            Answer::Icon { identity, bitmap, .. } => {
-                if let Some(bitmap) = bitmap {
-                    changed |= b.icons.insert(identity, bitmap);
+            Answer::Icon { identity, bitmap, .. } => match bitmap {
+                Some(bitmap) => {
+                    if b.icons.insert(identity, bitmap) {
+                        b.icon_failed.remove(&identity);
+                        changed = true;
+                    } else {
+                        // Too big to keep: the row shows its placeholder.
+                        changed |= b.icon_failed.insert(identity);
+                    }
                 }
-            }
+                None => changed |= b.icon_failed.insert(identity),
+            },
             Answer::Publisher { exe_id, publisher } => {
                 if let Some(p) = publisher {
                     // A publisher is not drawn in a row: it changes nothing the pipeline shows.

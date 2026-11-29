@@ -1,0 +1,212 @@
+{
+ "size": [
+  1000,
+  560
+ ],
+ "mode": "list",
+ "machine": {
+  "logical_cpus": 16,
+  "total_phys": 34359738368,
+  "mem_load": 52,
+  "commit_pct": 40,
+  "cpu_pct": 18,
+  "dpc_irq_pct": 1.4
+ },
+ "procs": [
+  {
+   "pid": 0,
+   "created": 0,
+   "parent": 0,
+   "session": 0,
+   "image": "",
+   "path": null,
+   "cpu": [
+    40
+   ],
+   "ws_private": 10486,
+   "io": [
+    0
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 10,
+   "created": 133500000000010000,
+   "parent": 1000,
+   "session": 1,
+   "image": "app0.exe",
+   "path": "C:\\Apps\\app0.exe",
+   "cpu": [
+    0.2
+   ],
+   "ws_private": 94371840,
+   "io": [
+    104857.6
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 11,
+   "created": 133500000000011000,
+   "parent": 1000,
+   "session": 1,
+   "image": "app1.exe",
+   "path": "C:\\Apps\\app1.exe",
+   "cpu": [
+    1.5
+   ],
+   "ws_private": 262144000,
+   "io": [
+    734003.2
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 12,
+   "created": 133500000000012000,
+   "parent": 1000,
+   "session": 1,
+   "image": "app2.exe",
+   "path": "C:\\Apps\\app2.exe",
+   "cpu": [
+    6
+   ],
+   "ws_private": 629145600,
+   "io": [
+    2097152
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 13,
+   "created": 133500000000013000,
+   "parent": 1000,
+   "session": 1,
+   "image": "app3.exe",
+   "path": "C:\\Apps\\app3.exe",
+   "cpu": [
+    18
+   ],
+   "ws_private": 1363148800,
+   "io": [
+    8388608
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 14,
+   "created": 133500000000014000,
+   "parent": 1000,
+   "session": 1,
+   "image": "app4.exe",
+   "path": "C:\\Apps\\app4.exe",
+   "cpu": [
+    40
+   ],
+   "ws_private": 2726297600,
+   "io": [
+    31457280
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 30,
+   "created": 133500000000030000,
+   "parent": 1000,
+   "session": 1,
+   "image": "mix0.exe",
+   "path": "C:\\Apps\\mix0.exe",
+   "cpu": [
+    40
+   ],
+   "ws_private": 94371840,
+   "io": [
+    104857.6
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 31,
+   "created": 133500000000031000,
+   "parent": 1000,
+   "session": 1,
+   "image": "mix1.exe",
+   "path": "C:\\Apps\\mix1.exe",
+   "cpu": [
+    0.2
+   ],
+   "ws_private": 2726297600,
+   "io": [
+    104857.6
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 32,
+   "created": 133500000000032000,
+   "parent": 1000,
+   "session": 1,
+   "image": "mix2.exe",
+   "path": "C:\\Apps\\mix2.exe",
+   "cpu": [
+    0.2
+   ],
+   "ws_private": 94371840,
+   "io": [
+    31457280
+   ],
+   "threads": 8,
+   "handles": 200
+  },
+  {
+   "pid": 33,
+   "created": 133500000000033000,
+   "parent": 1000,
+   "session": 1,
+   "image": "mix3.exe",
+   "path": "C:\\Apps\\mix3.exe",
+   "cpu": [
+    18
+   ],
+   "ws_private": 262144000,
+   "io": [
+    2097152
+   ],
+   "threads": 8,
+   "handles": 200
+  }
+ ],
+ "windows": [],
+ "services": [],
+ "collapsed": {
+  "apps": false,
+  "background": false,
+  "windows": false
+ },
+ "icons": {},
+ "names": {
+  "c:\\apps\\app0.exe": "App0",
+  "c:\\apps\\app1.exe": "App1",
+  "c:\\apps\\app2.exe": "App2",
+  "c:\\apps\\app3.exe": "App3",
+  "c:\\apps\\app4.exe": "App4",
+  "c:\\apps\\mix0.exe": "Mix0",
+  "c:\\apps\\mix1.exe": "Mix1",
+  "c:\\apps\\mix2.exe": "Mix2",
+  "c:\\apps\\mix3.exe": "Mix3"
+ },
+ "ticks": 2,
+ "input": [],
+ "sort": {
+  "col": "name",
+  "desc": false
+ }
+}

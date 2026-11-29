@@ -75,6 +75,39 @@ pub fn rr_cov(x: i32, y: i32, l: i32, t: i32, r: i32, b: i32, rad: i32) -> f32 {
     (rad as f32 + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
 }
 
+/// Coverage (0..1) of the pixel whose top-left corner is `(x, y)` by the straight stroke from `a` to `b` that is `2 * hw`
+/// wide: one box-filtered step over the distance to the segment, so a horizontal line of width w adds up to w over any
+/// column. An end that is `round` closes with a half disc of radius `hw`; one that is not closes flat at the end point.
+/// A segment of no length is a dot (round) or nothing (flat).
+pub fn seg_cov(x: i32, y: i32, a: (f32, f32), b: (f32, f32), hw: f32, round_a: bool, round_b: bool) -> f32 {
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = (dx * dx + dy * dy).sqrt();
+    let (rx, ry) = (px - a.0, py - a.1);
+    if len < 1e-4 {
+        return if round_a || round_b { (hw + 0.5 - (rx * rx + ry * ry).sqrt()).clamp(0.0, 1.0) } else { 0.0 };
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let t = rx * ux + ry * uy;
+    let mut d = (rx * uy - ry * ux).abs();
+    let mut along = 1.0;
+    if t < 0.0 {
+        if round_a {
+            d = (rx * rx + ry * ry).sqrt();
+        } else {
+            along = (t + 0.5).clamp(0.0, 1.0);
+        }
+    } else if t > len {
+        if round_b {
+            let (sx, sy) = (px - b.0, py - b.1);
+            d = (sx * sx + sy * sy).sqrt();
+        } else {
+            along = (len - t + 0.5).clamp(0.0, 1.0);
+        }
+    }
+    (hw + 0.5 - d).clamp(0.0, 1.0) * along
+}
+
 // Number of `rr_cov` calls on this thread (the evaluation-count gates).
 #[cfg(test)]
 thread_local! {

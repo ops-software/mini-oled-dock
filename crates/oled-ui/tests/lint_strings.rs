@@ -87,14 +87,13 @@ fn non_test(text: &str) -> &str {
 
 /// Keys whose widgets land in later kit groups: not used yet, and not dead. A key used by its widget needs no entry;
 /// a stale entry is harmless.
-const PENDING: [&str; 18] = [
+const PENDING: [&str; 17] = [
     "kit.close",
     "kit.minimize",
     "kit.maximize",
     "kit.restore",
     "kit.clear",
     "kit.cancel",
-    "kit.more",
     "kit.search",
     "kit.back",
     "kit.working",

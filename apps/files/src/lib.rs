@@ -26,7 +26,9 @@ pub mod bar;
 pub mod bg;
 pub mod chrome;
 pub mod cli;
+pub mod clip_files;
 pub mod complete;
+pub mod details_pane;
 pub mod drives;
 #[doc(hidden)]
 pub mod fakes;
@@ -38,6 +40,7 @@ pub mod hub;
 pub mod icons;
 pub mod instance;
 pub mod keys;
+pub mod knownfolders;
 pub mod langfile;
 pub mod linger;
 pub mod live;

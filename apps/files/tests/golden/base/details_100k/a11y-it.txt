@@ -5,10 +5,7 @@ TabList
 Button "Indietro · Alt+←" [disabled]
 Button "Avanti · Alt+→" [disabled]
 Button "Su a made-up · Alt+↑" [focusable]
-Button "Nuovo" [focusable]
-Button "Ordina" [focusable]
-Button "Visualizza" [focusable]
-Button "Altro" [focusable]
+SearchInput "Cerca in questa cartella" [focusable] ""
 Toolbar "Percorso"
   Link "C:" [focusable]
   Button "Sottocartelle"
@@ -17,23 +14,30 @@ Toolbar "Percorso"
   Link "documents" [focusable]
   Button "Sottocartelle"
   Button "Aggiorna" [focusable]
+Toolbar "Nuovo"
+  Button "Nuovo" [focusable, expandable]
+  Button "Taglia" [focusable]
+  Button "Copia" [focusable]
+  Button "Incolla" [disabled]
+  Button "Rinomina" [focusable]
+  Button "Elimina" [focusable]
+  Button "Altro" [focusable, expandable]
+  Button "Dettagli" [focusable]
 Tree
+  TreeItem "Home" [focusable] level 1
   Label "Questo PC"
-  TreeItem "System (C:)" [focusable, selected, expandable] level 1
+  TreeItem "System (C:)" [focusable, expandable] level 1
   TreeItem "Data (D:)" [focusable, expandable] level 1
   Label "Rete"
   TreeItem "Share (Z:)" [focusable, expandable] level 1
-  TreeItem "Rete ↗" [focusable] level 1
-  TreeItem "Cestino ↗" [focusable] level 1
-Splitter "Ridimensiona i riquadri" [focusable] 25%
+  TreeItem "Rete" [focusable] level 1
+  TreeItem "Cestino" [focusable] level 1
+Splitter "Ridimensiona i riquadri" [focusable] 28%
 ColumnHeader "Nome" [focusable]
 ColumnHeader "Ultima modifica" [focusable]
 ColumnHeader "Tipo" [focusable]
 ColumnHeader "Dimensione" [focusable]
-Table "Nome" 50005 of 100000
-  Row "letter-draft-091165.docx" [focusable] 49980 of 100000
-  Row "letter-draft-091414.xlsx" [focusable] 49981 of 100000
-  Row "letter-draft-091461.md" [focusable] 49982 of 100000
+Table "Nome" 50001 of 100000
   Row "letter-draft-091514.txt" [focusable] 49983 of 100000
   Row "letter-draft-091635.pdf" [focusable] 49984 of 100000
   Row "letter-draft-091685.jpg" [focusable] 49985 of 100000
@@ -52,23 +56,17 @@ Table "Nome" 50005 of 100000
   Row "letter-draft-094299.pdf" [focusable] 49998 of 100000
   Row "letter-draft-094315.xlsx" [focusable] 49999 of 100000
   Row "letter-draft-094399.txt" [focusable] 50000 of 100000
-  Row "letter-draft-094683.txt" [focusable] 50001 of 100000
+  Row "letter-draft-094683.txt" [focusable, selected] 50001 of 100000
   Row "letter-draft-094773.jpg" [focusable] 50002 of 100000
   Row "letter-draft-094804.pdf" [focusable] 50003 of 100000
   Row "letter-draft-095310.xlsx" [focusable] 50004 of 100000
-  Row "letter-draft-095386.xlsx" [focusable, selected] 50005 of 100000
+  Row "letter-draft-095386.xlsx" [focusable] 50005 of 100000
   Row "letter-draft-095567.xlsx" [focusable] 50006 of 100000
   Row "letter-draft-095615.jpg" [focusable] 50007 of 100000
   Row "letter-draft-095616.jpg" [focusable] 50008 of 100000
   Row "letter-draft-095663.md" [focusable] 50009 of 100000
   Row "letter-draft-095837.png" [focusable] 50010 of 100000
-  Row "letter-draft-095909.pdf" [focusable] 50011 of 100000
-  Row "letter-draft-095999.jpg" [focusable] 50012 of 100000
-  Row "letter-draft-096284.zip" [focusable] 50013 of 100000
-  Row "letter-draft-096353.txt" [focusable] 50014 of 100000
-  Row "letter-draft-096515.pdf" [focusable] 50015 of 100000
-  Row "letter-draft-096640.txt" [focusable] 50016 of 100000
-  Row "letter-draft-096647.zip" [focusable] 50017 of 100000
-  Row "letter-draft-096690.png" [focusable] 50018 of 100000
+Label "384 GB liberi di 1,81 TB"
+Label "System (C:)"
 Label "100.000 elementi"
-Label " · 1 selezionato · 62,5 MB"
+Label "1 selezionato, 51,5 MB"

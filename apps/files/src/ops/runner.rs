@@ -22,15 +22,16 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName,
-    SHCreateItemFromRelativeName, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, FILEOPERATION_FLAGS,
+    SHCreateItemFromRelativeName, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, FILEOPERATION_FLAGS, FOF_RENAMEONCOLLISION,
 };
 
 use super::binrec::{bin_record, forget_record, Forgot};
-use super::checks::check_item;
+use super::checks::{check_item, same_path, within};
 use super::classify::bin_turned_off;
 use super::consts::{CHUNK_ITEMS, DIALOGS_UNDER_SILENT, OWNER_ACROSS_PROCESSES, RESTORE_FROM_BIN};
 use super::flags::op_flags;
 use super::journal::{EndKind, Header, JournalWriter, PathRepr, Pre, Record, St, StagedItems, VERSION};
+use super::places::{self, needs, removes, LookFn, Places};
 use super::preflight::{preflight, skip_present, target_name};
 use super::sink::{PostHook, Sink, SinkState};
 use crate::own_files::OwnDir;
@@ -136,6 +137,10 @@ pub struct RunCtx {
     pub slow_post_ms: u32,
     /// Whether an item's volume has its Recycle Bin turned off: classify::bin_turned_off (tests pass their own).
     pub bin_off: fn(&WidePath) -> bool,
+    /// The places this host never changes (places::system; tests pass their own).
+    pub places: Arc<Places>,
+    /// What the disk says of an item before IFileOperation exists: places::look (tests pass their own).
+    pub look: LookFn,
 }
 
 impl RunCtx {
@@ -156,6 +161,8 @@ impl RunCtx {
             hook_record: None,
             slow_post_ms: 0,
             bin_off: bin_turned_off,
+            places: places::system(),
+            look: places::look,
         }
     }
 }
@@ -194,7 +201,7 @@ pub fn undo_kind(kind: OpKind) -> Option<UndoKind> {
 }
 
 /// The string form SHCreateItemFromParsingName gets: the plain path up to 259 units, the \\?\ form beyond.
-fn parsing_form(p: &WidePath) -> Vec<u16> {
+pub(crate) fn parsing_form(p: &WidePath) -> Vec<u16> {
     if p.units().len() <= 259 {
         let mut v = p.units().to_vec();
         v.push(0);
@@ -367,6 +374,14 @@ fn queued(w: &mut JournalWriter, work: &Work) {
     let _ = w.flush(Instant::now());
 }
 
+/// A copy whose every item is in the destination folder already (a paste into the items' own folder): no item is a
+/// clash (preflight), and the shell names each copy as File Explorer does only under FOF_RENAMEONCOLLISION; otherwise
+/// it finds the source and the destination to be the same file.
+fn own_folder_copy(p: &Prepared) -> bool {
+    let in_dest = |d: &WidePath| p.items.iter().all(|s| s.parent().is_some_and(|f| same_path(&f, d)));
+    p.kind == OpKind::Copy && !p.items.is_empty() && p.dest.as_ref().is_some_and(in_dest)
+}
+
 /// Where item `k` of a chunk lands (for the journal): dest\name for Copy and Move, its new name for Rename.
 fn dest_of(
     kind: OpKind,
@@ -423,6 +438,59 @@ fn refuse(ctx: &RunCtx, op: OpId, why: Refusal, item: &WidePath, out: &mut Outco
     out.result = Some(OpResult::Refused);
 }
 
+/// What the disk says of a chunk before any IFileOperation exists (places.rs): each top-level item's real path passes
+/// the places too, so an 8.3 alias, a substituted drive or a link on the way cannot hide one; so does the real path of
+/// the folder that gains something (the destination, a new folder's parent, a renamed item's own folder), read with a
+/// link in its last component followed, as IFileOperation follows it; a volume's root (a volume mounted in a folder
+/// included) is never deleted, renamed or moved; and the user's own rights must allow what the operation needs on
+/// each item and on that folder, else the chunk is refused with Elevated: IFileOperation would offer an elevation
+/// prompt, and this host never shows one. The path at fault comes back.
+fn on_disk(p: &Prepared, ctx: &RunCtx) -> Result<(), (Refusal, WidePath)> {
+    let (item_need, folder_need) = needs(p.kind);
+    let real_passes = |l: &places::Look, kind: OpKind| match &l.real {
+        Some(r) if removes(kind) && r.is_root() => Err(Refusal::Root),
+        Some(r) => ctx.places.check(r, kind),
+        None => Ok(()),
+    };
+    let folder = |d: &WidePath, at: &WidePath| -> Result<(), (Refusal, WidePath)> {
+        let l = (ctx.look)(d, folder_need);
+        real_passes(&l, OpKind::Copy).map_err(|r| (r, at.clone()))?;
+        if l.denied {
+            return Err((Refusal::Elevated, at.clone()));
+        }
+        Ok(())
+    };
+    for (k, item) in p.items.iter().enumerate() {
+        let l = (ctx.look)(item, item_need);
+        if removes(p.kind) && l.volume_root {
+            return Err((Refusal::Root, item.clone()));
+        }
+        real_passes(&l, p.kind).map_err(|r| (r, item.clone()))?;
+        if l.denied {
+            return Err((Refusal::Elevated, item.clone()));
+        }
+        if p.kind == OpKind::Rename {
+            // The new name appears in the item's own folder.
+            if let Some(to) = dest_of(p.kind, item, None, p.name.as_deref(), &p.names, k) {
+                ctx.places.check(&to, OpKind::NewFolder).map_err(|r| (r, item.clone()))?;
+            }
+            if let Some(parent) = item.parent() {
+                folder(&parent, item)?;
+            }
+        }
+    }
+    if let Some(d) = &p.dest {
+        folder(d, d)?;
+        if p.kind == OpKind::NewFolder {
+            let made = p.name.as_deref().and_then(|n| d.join(&n.encode_utf16().collect::<Vec<u16>>()).ok());
+            if let Some(made) = made {
+                ctx.places.check(&made, OpKind::NewFolder).map_err(|r| (r, d.clone()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_chunk(p: &Prepared, ctx: &RunCtx, st: &Rc<RefCell<SinkState>>, out: &mut Outcome) {
     let base = out.index;
     out.index = out.index.saturating_add(p.items.len() as u32);
@@ -430,17 +498,20 @@ fn run_chunk(p: &Prepared, ctx: &RunCtx, st: &Rc<RefCell<SinkState>>, out: &mut 
         out.result = Some(OpResult::Cancelled);
         return;
     }
-    // Every item and destination passes the checks before any IFileOperation exists.
+    // Every item and destination passes the checks before any IFileOperation exists, by its text, then on disk.
     let roots = ctx.roots.as_deref();
     for item in &p.items {
-        if let Err(why) = check_item(item, p.kind, roots) {
+        if let Err(why) = check_item(item, p.kind, roots, &ctx.places) {
             return refuse(ctx, p.op, why, item, out);
         }
     }
     if let Some(d) = &p.dest {
-        if let Err(why) = check_item(d, OpKind::Copy, roots) {
+        if let Err(why) = check_item(d, OpKind::Copy, roots, &ctx.places) {
             return refuse(ctx, p.op, why, d, out);
         }
+    }
+    if let Err((why, at)) = on_disk(p, ctx) {
+        return refuse(ctx, p.op, why, &at, out);
     }
     if !matches!(
         p.kind,
@@ -475,7 +546,10 @@ fn run_chunk(p: &Prepared, ctx: &RunCtx, st: &Rc<RefCell<SinkState>>, out: &mut 
     if keep.is_empty() && p.kind != OpKind::NewFolder {
         return;
     }
-    let flags = op_flags(p.kind, p.conflicts, collisions, ctx.dialogs_under_silent, ctx.test_no_ui);
+    let mut flags = op_flags(p.kind, p.conflicts, collisions, ctx.dialogs_under_silent, ctx.test_no_ui);
+    if own_folder_copy(p) {
+        flags |= FOF_RENAMEONCOLLISION.0;
+    }
     ctx.stats.created.fetch_add(1, Ordering::Relaxed);
     // SAFETY: COM is initialised on this thread (run); FileOperation is the shell's in-process class.
     let fo: IFileOperation = match unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) } {
@@ -532,13 +606,20 @@ fn forget_records(moved: &[(WidePath, Vec<WidePath>)], ctx: &RunCtx, st: &Rc<Ref
     let between = |r: &WidePath| ctx.hook_record.iter().for_each(|h| h(r));
     for (bin, restored) in moved {
         let Some(rec) = bin_record(bin) else { continue };
-        if check_item(&rec, OpKind::DeletePermanent, roots).is_err() {
+        if !record_in_fence(&rec, roots) {
             continue;
         }
         if let Forgot::Failed(hr) = forget_record(bin, &rec, restored, &between) {
             st.borrow_mut().item_failed(rec, hr);
         }
     }
+}
+
+/// Whether the runner may open `rec`, the $I record of an item a restore moved out of the bin, to remove it: inside
+/// the test fence when there is one. The places do not judge it: it is the bin's own bookkeeping, never a user's item,
+/// and they refuse every name that starts with '$' at a volume's root, the real bin's folder included.
+fn record_in_fence(rec: &WidePath, roots: Option<&[WidePath]>) -> bool {
+    roots.is_none_or(|r| r.iter().any(|root| within(rec, root)))
 }
 
 /// Queues one operation per kept item; an item or destination the shell cannot parse fails alone, and so does a
@@ -628,6 +709,20 @@ mod tests {
         for k in [OpKind::DeletePermanent, OpKind::Undo, OpKind::Resume] {
             assert_eq!(undo_kind(k), None);
         }
+    }
+
+    #[test]
+    fn a_record_in_a_volumes_own_bin_is_judged_by_the_fence_alone() {
+        // A volume's real bin lies at its root, where the places refuse every name that starts with '$'. The record is
+        // the bin's own bookkeeping, never a user's item: only the test fence judges it, else the record of every item
+        // restored from a real bin would stay behind as an orphan.
+        let rec = WidePath::parse(r"C:\$Recycle.Bin\S-1-5-21-1\$IAB12CD.txt").unwrap();
+        let bin = rec.parent().unwrap();
+        let other = WidePath::parse(r"C:\T\mod-files-test-1-0").unwrap();
+        assert!(record_in_fence(&rec, None), "no fence (a release build)");
+        assert!(record_in_fence(&rec, Some(&[other.clone(), bin])), "the bin folder the item went back from");
+        assert!(!record_in_fence(&rec, Some(std::slice::from_ref(&other))), "a bin folder outside the fence");
+        assert!(!record_in_fence(&rec, Some(&[])), "an empty fence holds nothing");
     }
 
     #[test]
