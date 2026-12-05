@@ -19,6 +19,7 @@ pub(crate) enum Target {
     ShowDesktop,
     Tray,
     TrayOverflow,
+    Keyboard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,8 @@ pub(crate) enum Action {
     OpenTasks,
     OpenSettings(SettingsLink),
     Tray(TrayButton),
+    /// Windows' own layout switcher (Win+Space).
+    SwitchLayout,
 }
 
 /// The 1.6 defaults of SPEC-dock 5.2.1 (no per-app rules before the Input page). Shift changes only the App target: on
@@ -102,6 +105,7 @@ pub(crate) fn resolve(t: Target, g: Gesture) -> Action {
         (T::Metrics, G::Click) => A::OpenTasks,
         (T::Metrics, G::Right) => A::Popup(PopupKind::MetricsMenu),
         (T::ShowDesktop, G::Click) => A::ShowDesktop,
+        (T::Keyboard, G::Click) => A::SwitchLayout,
         (T::Start, G::Click) => A::Popup(PopupKind::StartMenu),
         (T::Start, G::Right) => A::Popup(PopupKind::Start),
         (T::Tray, G::Click) => A::Tray(TrayButton::Left),
@@ -119,7 +123,7 @@ mod tests {
     use Gesture as G;
     use Target as T;
 
-    const TARGETS: [Target; 13] = [
+    const TARGETS: [Target; 14] = [
         T::App,
         T::Empty,
         T::Start,
@@ -133,6 +137,7 @@ mod tests {
         T::ShowDesktop,
         T::Tray,
         T::TrayOverflow,
+        T::Keyboard,
     ];
     /// The columns of the literal table below.
     const GESTURES: [Gesture; 7] =
@@ -143,7 +148,7 @@ mod tests {
     }
 
     /// One row per target, one column per gesture (order of `GESTURES`), written out by hand.
-    fn table() -> [[Action; 7]; 13] {
+    fn table() -> [[Action; 7]; 14] {
         let cyc_up = A::Cycle { skip_min: true, forward: false };
         let cyc_dn = A::Cycle { skip_min: true, forward: true };
         let n = A::None;
@@ -190,6 +195,8 @@ mod tests {
             ],
             // TrayOverflow
             [pop(PopupKind::TrayOverflow), n, n, pop(PopupKind::TrayOverflow), n, n, n],
+            // Keyboard
+            [A::SwitchLayout, n, n, A::SwitchLayout, n, n, n],
         ]
     }
 
@@ -220,6 +227,7 @@ mod tests {
             T::Metrics => A::OpenTasks,
             T::Battery => pop(PopupKind::Battery),
             T::Empty => A::None,
+            T::Keyboard => A::SwitchLayout,
         };
         let middle = |t| match t {
             T::App => A::NewInstance,

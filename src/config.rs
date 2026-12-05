@@ -1631,6 +1631,33 @@ options! {
                 takeover: None,
             },
         },
+        /// Keyboard-layout module: the current input language of the foreground window ("IT", "EN"), off by default.
+        pub show_keyboard_layout: bool = false => {
+            json: "show_keyboard_layout",
+            slot: 61,
+            fmt: Raw,
+            gap: true,
+            guide: "Keyboard layout: the input language of the window in front as two letters (IT, EN), updated when you\n\
+                 switch layout (Win+Space, Alt+Shift). Hover for the full name of the layout.",
+            since: 1,
+            reason: "The input language at a glance, off by default.",
+            ui: Some {
+                page: PageId("modules"),
+                section: SecId("modules"),
+                order: 13,
+                control: Control::Toggle,
+                label: || t(k::SETTINGS_PAGES_KEYBOARD_LAYOUT),
+                help: || t(k::SETTINGS_PAGES_KEYBOARD_LAYOUT_HELP),
+                glyph: "keycap_shape",
+                keywords: &[],
+                range: None,
+                scope: Scope::Global,
+                profileable: false,
+                visible_when: None,
+                cost: None,
+                takeover: None,
+            },
+        },
         /// Start button: fixed item at the left end of the bar (not a movable module); see `module_visible("start")`.
         pub show_start_button: bool = true => {
             json: "show_start_button",
@@ -3069,7 +3096,8 @@ fn back_up_launcher_fixes(path: Option<&std::path::Path>) -> Result<(), String> 
 /// not listed here (the Settings window adds its switch by hand). The Settings window lists its toggles
 /// explicitly (`settings_pages::MODULE_TOGGLES`), so only the tests use this one.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const MODULE_NAMES: [&str; 7] = ["notifications", "volume", "network", "metrics", "clock", "show_desktop", "tray"];
+pub const MODULE_NAMES: [&str; 8] =
+    ["notifications", "volume", "network", "metrics", "clock", "show_desktop", "tray", "keyboard"];
 
 impl Config {
     fn module_flag(&mut self, name: &str) -> Option<&mut bool> {
@@ -3078,6 +3106,7 @@ impl Config {
             "volume" => &mut self.show_volume,
             "network" => &mut self.show_network,
             "metrics" => &mut self.show_metrics,
+            "keyboard" => &mut self.show_keyboard_layout,
             "clock" => &mut self.show_clock,
             "show_desktop" => &mut self.show_desktop_button,
             "start" => &mut self.show_start_button,
@@ -3093,6 +3122,7 @@ impl Config {
             "volume" => self.show_volume,
             "network" => self.show_network,
             "metrics" => self.show_metrics,
+            "keyboard" => self.show_keyboard_layout,
             "clock" => self.show_clock,
             "show_desktop" => self.show_desktop_button,
             "start" => self.show_start_button,
@@ -3850,6 +3880,17 @@ mod tests {
         assert!(!is_privacy_guid("7820ae73-23e3-4229-82c1-e41cb67d5b9c"));
         assert!(!is_privacy_guid(""));
         assert!(DEFAULT_TRAY_HIDDEN_GUIDS.iter().all(|g| !is_privacy_guid(g)));
+    }
+
+    #[test]
+    fn keyboard_layout_module_defaults_off_and_round_trips() {
+        let d = parse("{}").unwrap();
+        assert!(!d.show_keyboard_layout && !d.module_visible("keyboard") && d.extra.is_empty());
+        let c = parse("{\"show_keyboard_layout\": true}").unwrap();
+        assert!(c.show_keyboard_layout && c.module_visible("keyboard") && c.extra.is_empty());
+        let back = parse(&render(&c)).unwrap();
+        assert!(back.show_keyboard_layout);
+        assert!(render(&d).contains("\"show_keyboard_layout\": false"));
     }
 
     #[test]

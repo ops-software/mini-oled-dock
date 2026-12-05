@@ -61,6 +61,7 @@ mod i18n;
 mod icons;
 mod journal_ui;
 mod jumplist;
+mod kbd_layout;
 mod launcher;
 mod launcher_files;
 #[cfg(feature = "owner-probe")]

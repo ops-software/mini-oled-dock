@@ -534,6 +534,7 @@ fn render_bar(
             net,
             usage: Usage { cpu: 12, ram: 48 },
             battery: battery_view,
+            kbd_label: "EN",
         },
         plate: None,
         modules: &modules,

@@ -1068,6 +1068,7 @@ pub(crate) fn mini_bar(m: Metrics, c: &Config, max_w: i32) -> Option<BarPixels> 
             net: Default::default(),
             usage: Default::default(),
             battery: BatteryView::default(),
+            kbd_label: "EN",
         },
         plate: None,
         modules: &modules,

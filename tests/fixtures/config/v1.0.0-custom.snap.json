@@ -50,6 +50,7 @@
   "battery_percent_inside": false,
   "show_clock": false,
   "show_desktop_button": false,
+  "show_keyboard_layout": false,
   "show_start_button": true,
   "display_mode": "text",
   "app_icon_size": 24,

@@ -90,6 +90,7 @@ pub(crate) fn zone_of(id: ItemId) -> KZone {
         | ItemId::Power
         | ItemId::Network
         | ItemId::Metrics
+        | ItemId::Keyboard
         | ItemId::Battery => KZone::Modules,
     }
 }

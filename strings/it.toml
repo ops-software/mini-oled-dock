@@ -302,6 +302,8 @@
 "settings_pages.install_automatically" = "Installa automaticamente"
 "settings_pages.installed_version" = "Versione installata"
 "settings_pages.kept_for_your_account_only" = "Conservato solo per il tuo account"
+"settings_pages.keyboard_layout" = "Lingua tastiera"
+"settings_pages.keyboard_layout_help" = "Mostra sulla barra la lingua di input attuale (IT, EN)"
 "settings_pages.keyboard_shortcuts" = "Scorciatoie da tastiera"
 "settings_pages.language" = "Lingua"
 "settings_pages.last_action" = "Ultima operazione"

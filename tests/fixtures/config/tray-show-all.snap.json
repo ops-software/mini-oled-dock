@@ -36,6 +36,7 @@
   "battery_percent_inside": false,
   "show_clock": true,
   "show_desktop_button": true,
+  "show_keyboard_layout": false,
   "show_start_button": true,
   "display_mode": "icon_text",
   "app_icon_size": 16,
