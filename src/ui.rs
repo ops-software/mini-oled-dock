@@ -3048,6 +3048,43 @@ fn smart_click(i: usize) {
     }
 }
 
+/// Monotonic ms for the drag hover (same clock as the rest of the UI).
+pub(crate) fn tick_ms() -> u64 {
+    now_ms()
+}
+
+/// The App item under the screen point `p` while files are dragged over the bar (`None`: not on an app button).
+pub(crate) fn drag_app_at(p: POINT) -> Option<usize> {
+    let mut c = p;
+    // SAFETY: our own window; `c` is a valid, writable point.
+    if !unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd(), &mut c) }.as_bool() {
+        return None;
+    }
+    match hit_at(c.x, c.y)? {
+        ItemId::App(i) => Some(i),
+        _ => None,
+    }
+}
+
+/// A drag rested on the App item `i`: brings one of its windows to the front (restored if minimized), so the file can
+/// be dropped inside the program. The most recent window of the group, never a cycle; nothing when it is already in
+/// front. The foreground goes through `apps::activate_window` (AllowSetForegroundWindow / SwitchToThisWindow).
+pub(crate) fn drag_activate_app(i: usize) {
+    let Some(e) = entry_at(i) else { return };
+    // SAFETY: IsWindow and GetForegroundWindow accept arbitrary HWNDs / have no preconditions.
+    let wins: Vec<isize> = e
+        .windows
+        .iter()
+        .copied()
+        .filter(|&h| unsafe { IsWindow(Some(HWND(h as *mut std::ffi::c_void))) }.as_bool())
+        .collect();
+    let fg = unsafe { GetForegroundWindow() }.0 as isize;
+    if let Some(h) = crate::drag_hover::pick_window(&wins, None, fg) {
+        log!("drag hover: activating {h:#x} of '{}'", e.key);
+        apps::activate_window(h);
+    }
+}
+
 /// A new instance of the App item `i` (a launch of its target).
 fn new_instance(i: usize) {
     if let Some(e) = entry_at(i) {
