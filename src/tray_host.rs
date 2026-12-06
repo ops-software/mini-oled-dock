@@ -1321,8 +1321,10 @@ fn anchor_point(g: &TrayGeometry, x: i32, p: POINT) -> POINT {
 
 /// How long (ms) after a right click a window of the app is considered its context menu.
 const PLACE_WINDOW_MS: u64 = 3000;
-/// Maximum re-placements of the same window (an app that keeps moving it back wins).
-const PLACE_MAX_MOVES: u32 = 6;
+/// Moves of the same window: ONE. When the app puts its menu back (Java apps such as Blip do it after the DPI
+/// change between monitors with different scaling) the dock does not insist: moving it again and again made
+/// those menus close by themselves.
+const PLACE_MAX_MOVES: u32 = 1;
 const TIMER_PLACE: usize = 3;
 const WM_HOST_PLACE_ARM: u32 = WM_APP + 4;
 /// Posted by the WinEvent callback: wparam = window, lparam = event id.
@@ -1508,9 +1510,15 @@ fn place_move(event: u32, hwnd: HWND) {
     // SAFETY: moving another process's top-level window; no size/Z-order/activation change. ASYNCWINDOWPOS
     // queues the move so a hung owner cannot stall this thread.
     if let Err(e) = unsafe { SetWindowPos(hwnd, None, x, y, 0, 0, flags) } {
-        log!("tray: placing menu of pid {} failed: {e}", p_copy.pid);
-    } else if p_copy.moves == 1 {
-        log!("tray: menu of pid {} placed at ({x},{y}) {w}x{h} (was {},{})", p_copy.pid, rc.left, rc.top);
+        log!("tray: placing menu of pid {} hwnd 0x{raw:X} failed: {e}", p_copy.pid);
+    } else {
+        log!(
+            "tray: menu of pid {} hwnd 0x{raw:X} move #{}: ({},{}) -> ({x},{y}) {w}x{h}",
+            p_copy.pid,
+            p_copy.moves,
+            rc.left,
+            rc.top
+        );
     }
 }
 
@@ -3151,11 +3159,14 @@ mod tests {
         assert!(!place_should_handle(&p, SHOW, 0x10, true, 5_001), "armed window expired");
         assert!(!place_should_handle(&p, SHOW, 0x10, false, 1_000), "other process");
         assert!(!place_should_handle(&p, LOC, 0x10, true, 1_000), "location change before any placement");
-        let placed = Placement { placed: 0x10, moves: 1, ..p };
+        // Shown in place (no move needed): a later location change of that window is still watched.
+        let placed = Placement { placed: 0x10, moves: 0, ..p };
         assert!(place_should_handle(&placed, LOC, 0x10, true, 1_000));
         assert!(!place_should_handle(&placed, LOC, 0x20, true, 1_000), "a different window");
         assert!(!place_should_handle(&placed, SHOW, 0x20, true, 1_000), "only the first menu is taken");
-        assert!(!place_should_handle(&Placement { moves: PLACE_MAX_MOVES, ..placed }, LOC, 0x10, true, 1_000));
+        // Moved once: the dock does not insist when the app puts the menu back.
+        assert_eq!(PLACE_MAX_MOVES, 1, "a single move, no tug of war with the app");
+        assert!(!place_should_handle(&Placement { moves: 1, ..placed }, LOC, 0x10, true, 1_000), "moved once");
     }
 
     #[test]
