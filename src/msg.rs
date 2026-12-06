@@ -191,6 +191,9 @@ pub const WM_DOCK_PEEK: u32 = WM_APP + 33;
 /// Hook -> shell thread (`PostThreadMessageW`): a swallowed takeover chord. wParam = `hook::encode_takeover`, lParam =
 /// `kb.time`. Handled by `shell_thread` -> `takeover_os::on_message`.
 pub const WM_SHELL_TAKEOVER: u32 = WM_APP + 34;
+/// Mouse hook (`mouse_hook`) -> UI: left button down / move with it held / up, for the drag-hover. wParam =
+/// `mouse_hook` kind, lParam = the screen point of a press (`mouse_hook::decode`). Handled by `ui`.
+pub const WM_DOCK_MOUSE: u32 = WM_APP + 41;
 /// Settings worker -> Settings window: the Safety data (changes list, undo report) is ready. Handled by `ui`.
 #[allow(dead_code)] // read by DS-SAFE
 pub const WM_SETTINGS_SUITE_DATA: u32 = WM_APP + 35;

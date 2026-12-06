@@ -148,7 +148,7 @@ fn known_and_legacy_keys_are_never_extra() {
     assert!(parse("{\"bar_size\":\"large\"}").unwrap().extra.is_empty());
     assert!(Config::default().extra.is_empty());
     // No unknown key: not one byte of the file changes.
-    assert!(render(&Config::default()).ends_with("  \"accent\": \"#FFFFFF\"\n}\n"));
+    assert!(render(&Config::default()).ends_with("  \"show_keyboard_layout\": false\n}\n"));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn rendered_keys_are_known_and_never_extra() {
 // ------------------------------------------------------------------ W5c: one declaration, the same file
 
 /// The fields of `Config` in the order 1.6 declared them: serde writes them in this order, so every snapshot does.
-const DECLARED: [&str; 61] = [
+const DECLARED: [&str; 62] = [
     "language",
     "position",
     "monitor",
@@ -213,6 +213,7 @@ const DECLARED: [&str; 61] = [
     "battery_percent_inside",
     "show_clock",
     "show_desktop_button",
+    "show_keyboard_layout",
     "show_start_button",
     "display_mode",
     "app_icon_size",
@@ -507,6 +508,7 @@ fn random_config(r: &mut Rng) -> Config {
         battery_percent_inside: r.flip(),
         show_clock: r.flip(),
         show_desktop_button: r.flip(),
+        show_keyboard_layout: r.flip(),
         show_start_button: r.flip(),
         display_mode: [DisplayMode::IconText, DisplayMode::Icon, DisplayMode::Text][r.below(3) as usize],
         app_icon_size: (14 + r.below(19)) as u8,
@@ -1316,7 +1318,11 @@ mod legacy {
   // Accent colour of Tasks and Folio as a hex code, #RRGGBB (default #FFFFFF, white: no accent).
   // It marks where you are, what you chose and the keyboard focus. A colour that is too dark for the
   // background, or too close to the attention orange or the danger red, is not used (white is).
-  "accent": "{accent}"{extra}
+  "accent": "{accent}",
+
+  // Keyboard layout: the input language of the window in front as two letters (IT, EN), updated when you
+  // switch layout (Win+Space, Alt+Shift). Hover for the full name of the layout.
+  "show_keyboard_layout": {show_kbd}{extra}
 }}
 "#,
             monitor = js(&c.monitor),
@@ -1357,6 +1363,7 @@ mod legacy {
             battery_percent_inside = c.battery_percent_inside,
             show_clock = c.show_clock,
             show_desk = c.show_desktop_button,
+            show_kbd = c.show_keyboard_layout,
             show_start = c.show_start_button,
             tray_hidden = js_block(&c.tray_hidden),
             tray_order = js_block(&c.tray_order),

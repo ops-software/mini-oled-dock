@@ -412,6 +412,8 @@ struct UiState {
     usage: crate::metrics::Usage,
     /// CPU sampler: exists only while the metrics module is on (`sysmon_sync`).
     sampler: Option<crate::metrics::Sampler>,
+    /// HKL of the foreground window's thread (0 = not read yet), shown by the keyboard-layout module.
+    kbd_hkl: isize,
 }
 
 thread_local! {
@@ -694,6 +696,7 @@ pub fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESU
                 chords_follow_foreground();
                 peek_fullscreen_sync(CHORDS.get());
                 kb_on_foreground();
+                kbd_refresh();
                 crate::hook::note_activity();
                 crate::tray_host::raise();
             }
@@ -839,6 +842,7 @@ fn on_timer(h: HWND, id: usize) -> Option<LRESULT> {
         TIMER_VIS => on_vis_tick(h),
         TIMER_SYSMON => sysmon_tick(),
         TIMER_BATTERY => battery_tick(),
+        TIMER_KBD => kbd_tick(h),
         TIMER_HOVER_PICKER => on_hover_picker_timer(h),
         TIMER_CLOCK => {
             if VISIBLE.load(Relaxed) && config::get().show_clock {
@@ -1076,6 +1080,7 @@ fn modules_sync() {
         crate::notif::stop();
         popup::resume_mouse_hook(hook);
     }
+    kbd_sync();
     let was = AUDIO_ACTIVE.with(|a| a.replace(cfg.show_volume));
     if cfg.show_volume && !was {
         shell_thread::request(ShellRequest::VolumeRefresh);
@@ -1375,6 +1380,7 @@ pub fn redraw() {
                 bell_dnd: st.notif_dnd == Some(true),
                 net: st.net,
                 usage: st.usage,
+                kbd_label: crate::kbd_layout::label_for_hkl(st.kbd_hkl),
                 battery: render::BatteryView {
                     status: battery,
                     percent: cfg.battery_percent,
@@ -2146,6 +2152,7 @@ fn reset_hover() {
         st.tracking_mouse = false;
         st.plate = PlateAnim::default();
     });
+    crate::kbd_layout::tip_hide();
     kill_timer(hwnd(), TIMER_ANIM);
 }
 
@@ -2177,6 +2184,7 @@ fn set_hover(hit: Option<ItemId>) {
     });
     if changed {
         picker_hover(hit);
+        kbd_tip(hit);
     }
     // Entering a tray icon: a single hover notification to the app.
     if let (true, Some(ItemId::Tray(id))) = (changed, hit) {
@@ -2569,6 +2577,7 @@ fn zone_of(id: ItemId) -> Option<Zone> {
         | ItemId::Power
         | ItemId::Network
         | ItemId::Battery
+        | ItemId::Keyboard
         | ItemId::Metrics => Some(Zone::Modules),
     }
 }
@@ -3039,6 +3048,43 @@ fn smart_click(i: usize) {
     }
 }
 
+/// Monotonic ms for the drag hover (same clock as the rest of the UI).
+pub(crate) fn tick_ms() -> u64 {
+    now_ms()
+}
+
+/// The App item under the screen point `p` while files are dragged over the bar (`None`: not on an app button).
+pub(crate) fn drag_app_at(p: POINT) -> Option<usize> {
+    let mut c = p;
+    // SAFETY: our own window; `c` is a valid, writable point.
+    if !unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd(), &mut c) }.as_bool() {
+        return None;
+    }
+    match hit_at(c.x, c.y)? {
+        ItemId::App(i) => Some(i),
+        _ => None,
+    }
+}
+
+/// A drag rested on the App item `i`: brings one of its windows to the front (restored if minimized), so the file can
+/// be dropped inside the program. The most recent window of the group, never a cycle; nothing when it is already in
+/// front. The foreground goes through `apps::activate_window` (AllowSetForegroundWindow / SwitchToThisWindow).
+pub(crate) fn drag_activate_app(i: usize) {
+    let Some(e) = entry_at(i) else { return };
+    // SAFETY: IsWindow and GetForegroundWindow accept arbitrary HWNDs / have no preconditions.
+    let wins: Vec<isize> = e
+        .windows
+        .iter()
+        .copied()
+        .filter(|&h| unsafe { IsWindow(Some(HWND(h as *mut std::ffi::c_void))) }.as_bool())
+        .collect();
+    let fg = unsafe { GetForegroundWindow() }.0 as isize;
+    if let Some(h) = crate::drag_hover::pick_window(&wins, None, fg) {
+        log!("drag hover: activating {h:#x} of '{}'", e.key);
+        apps::activate_window(h);
+    }
+}
+
 /// A new instance of the App item `i` (a launch of its target).
 fn new_instance(i: usize) {
     if let Some(e) = entry_at(i) {
@@ -3086,6 +3132,7 @@ fn target_of(hit: Option<ItemId>) -> Target {
         Some(ItemId::Network) => Target::Network,
         Some(ItemId::Metrics) => Target::Metrics,
         Some(ItemId::Battery) => Target::Battery,
+        Some(ItemId::Keyboard) => Target::Keyboard,
     }
 }
 
@@ -3127,6 +3174,11 @@ fn run_action_at(a: Action, hit: Option<ItemId>, at: Option<POINT>) {
             shell_thread::request(ShellRequest::ToggleDesktop);
         }
         Action::Mute => shell_thread::request(ShellRequest::VolumeToggleMute),
+        Action::SwitchLayout => {
+            crate::kbd_layout::tip_hide();
+            popup::close("keyboard layout");
+            send_win_key(VK_SPACE);
+        }
         Action::OpenTasks => {
             popup::close("task manager");
             launch_target_str("taskmgr.exe");
@@ -4642,10 +4694,74 @@ fn on_visibility(visible: bool) {
     // refresh 100 ms after a show catches what the missed window events left.
     reconcile_sync(hwnd());
     attn_sync();
+    kbd_sync();
     if visible {
         request_apps_refresh(hwnd());
     }
     crate::on_bar_visibility(visible);
+}
+
+/// Poll period of the keyboard layout of the foreground window (Win+Space / Alt+Shift inside the same window raise no
+/// event the dock can hear, so the layout is read on a light timer while the module is on and the bar is shown).
+const KBD_POLL_MS: u32 = 400;
+const TIMER_KBD: usize = 44;
+
+/// The layout is polled only while the module is on and the bar is shown.
+fn kbd_poll_wanted(show_keyboard_layout: bool, bar_visible: bool) -> bool {
+    show_keyboard_layout && bar_visible
+}
+
+/// Arms or kills `TIMER_KBD` to follow the option and the bar visibility, and reads the layout once on arming.
+fn kbd_sync() {
+    let h = hwnd();
+    if kbd_poll_wanted(config::get().show_keyboard_layout, VISIBLE.load(Relaxed)) {
+        kbd_refresh();
+        set_timer(h, TIMER_KBD, KBD_POLL_MS);
+    } else {
+        kill_timer(h, TIMER_KBD);
+        crate::kbd_layout::tip_hide();
+    }
+}
+
+/// `TIMER_KBD`: reads the layout; stops itself when the module went off or the bar was hidden.
+fn kbd_tick(h: HWND) {
+    if kbd_poll_wanted(config::get().show_keyboard_layout, VISIBLE.load(Relaxed)) {
+        kbd_refresh();
+    } else {
+        kill_timer(h, TIMER_KBD);
+    }
+}
+
+/// Reads the foreground layout; redraws only when it changed. A missing foreground window keeps the last value.
+fn kbd_refresh() {
+    if !config::get().show_keyboard_layout {
+        return;
+    }
+    let hkl = crate::kbd_layout::foreground_hkl();
+    if hkl == 0 {
+        return;
+    }
+    let changed = UI.with(|u| std::mem::replace(&mut u.borrow_mut().kbd_hkl, hkl) != hkl);
+    if changed {
+        redraw_if_visible();
+    }
+}
+
+/// Tooltip with the full layout name while the pointer is on the keyboard module; hidden anywhere else.
+fn kbd_tip(hit: Option<ItemId>) {
+    if hit != Some(ItemId::Keyboard) {
+        crate::kbd_layout::tip_hide();
+        return;
+    }
+    let (Some(g), Some(r), hkl) = UI.with(|u| {
+        let st = u.borrow();
+        (GEOM.with(|g| g.get()), st.layout.rect_of(ItemId::Keyboard), st.kbd_hkl)
+    }) else {
+        return;
+    };
+    let Some(name) = crate::kbd_layout::full_name(hkl) else { return };
+    let item = RECT { left: g.x + r.left, top: g.y + r.top, right: g.x + r.right, bottom: g.y + r.bottom };
+    crate::kbd_layout::tip_show(hwnd(), item, config_top(), &name);
 }
 
 /// The 3 s safety tick (`main`, `TIMER_SECOND`): an `ABM_REMOVE` that did not reach Explorer is sent again
@@ -6381,6 +6497,7 @@ mod tests {
             (ItemId::Network, Target::Network),
             (ItemId::Metrics, Target::Metrics),
             (ItemId::Battery, Target::Battery),
+            (ItemId::Keyboard, Target::Keyboard),
         ];
         for (id, t) in cases {
             assert_eq!(target_of(Some(id)), t, "{id:?}");
@@ -6661,7 +6778,15 @@ mod tests {
         assert_eq!(next_battery(On, true, b, || None), b); // failed or unknown sample: last value kept
         assert!(next_battery(Auto, true, b, || None).present); // ... so the module and its timer stay
         assert_eq!(next_battery(Auto, true, BatteryStatus::NONE, || None), BatteryStatus::NONE); // desktop stays empty
-        assert_eq!(next_battery(Auto, true, b, || Some(BatteryStatus::NONE)), BatteryStatus::NONE); // battery removed
+        assert_eq!(next_battery(Auto, true, b, || Some(BatteryStatus::NONE)), BatteryStatus::NONE, "battery removed");
+    }
+
+    #[test]
+    fn keyboard_layout_is_polled_only_while_on_and_shown() {
+        assert!(kbd_poll_wanted(true, true));
+        assert!(!kbd_poll_wanted(true, false)); // bar hidden: no timer
+        assert!(!kbd_poll_wanted(false, true)); // module off (the default): no timer
+        assert!(!kbd_poll_wanted(false, false));
     }
 
     #[test]
@@ -6669,7 +6794,7 @@ mod tests {
         let old: Vec<String> = ["notifications", "volume", "clock", "show_desktop", "power"].map(String::from).to_vec();
         // Old 5-module config: network / metrics come back next to their default neighbours.
         let full = render::modules_from_names(&old);
-        assert_eq!(full.len(), 8);
+        assert_eq!(full.len(), 9);
         assert_eq!(full[0], ItemId::Metrics);
         assert_eq!(full[2], ItemId::Network);
         // A "start" written by an earlier version is ignored: the Start button is not a module any more.
@@ -6679,7 +6804,10 @@ mod tests {
         let vis: Vec<String> =
             ["power", "notifications", "network", "volume", "clock", "show_desktop"].map(String::from).to_vec();
         let out = reorder_visible_modules(&old, &vis);
-        assert_eq!(out, ["metrics", "power", "notifications", "network", "battery", "volume", "clock", "show_desktop"]);
+        assert_eq!(
+            out,
+            ["metrics", "power", "notifications", "network", "battery", "keyboard", "volume", "clock", "show_desktop"]
+        );
     }
 
     #[test]

@@ -254,6 +254,8 @@ pub enum ItemId {
     Metrics,
     /// Battery (Apple-style glyph, optional percentage): opens the battery popup.
     Battery,
+    /// Keyboard layout label ("IT", "EN"): click opens the Windows layout switcher.
+    Keyboard,
 }
 
 /// Status indicator under the icon.
@@ -305,6 +307,8 @@ pub struct SystemView<'a> {
     pub usage: Usage,
     /// Battery state and options (`ItemId::Battery`).
     pub battery: BatteryView,
+    /// Two-letter layout label of the foreground window (`ItemId::Keyboard`).
+    pub kbd_label: &'a str,
 }
 
 /// Battery module content.
@@ -430,12 +434,13 @@ pub struct TrayIcon<'a> {
 
 /// Names of the system modules in `config.modules_order`, with their items, in the default order
 /// (`config::DEFAULT_MODULES_ORDER`).
-pub const MODULES: [(&str, ItemId); 8] = [
+pub const MODULES: [(&str, ItemId); 9] = [
     ("metrics", ItemId::Metrics),
     ("notifications", ItemId::Notifications),
     ("network", ItemId::Network),
     ("volume", ItemId::Volume),
     ("battery", ItemId::Battery),
+    ("keyboard", ItemId::Keyboard),
     ("clock", ItemId::Clock),
     ("show_desktop", ItemId::ShowDesktop),
     ("power", ItemId::Power),
@@ -812,6 +817,7 @@ struct SysWidths {
     net: i32,
     metrics: i32,
     battery: i32,
+    kbd: i32,
 }
 
 fn sys_widths(scene: &Scene<'_>) -> SysWidths {
@@ -848,7 +854,13 @@ fn sys_widths(scene: &Scene<'_>) -> SysWidths {
     } else {
         0
     };
-    SysWidths { bell, volume, clock, desk: bell, start: bell, power: bell, net: bell, metrics, battery }
+    // A fixed two-letter slot ("MM" is the widest), so the bar does not jump when the layout changes.
+    let kbd = if scene.modules.contains(&ItemId::Keyboard) {
+        2 * pad + measure("MM", Txt::Module, m).max(measure(sys.kbd_label, Txt::Module, m))
+    } else {
+        0
+    };
+    SysWidths { bell, volume, clock, desk: bell, start: bell, power: bell, net: bell, metrics, battery, kbd }
 }
 
 /// Labels of the two metric lines.
@@ -878,6 +890,7 @@ fn module_width(sw: &SysWidths, id: ItemId) -> i32 {
         ItemId::Network => sw.net,
         ItemId::Metrics => sw.metrics,
         ItemId::Battery => sw.battery,
+        ItemId::Keyboard => sw.kbd,
         _ => sw.power,
     }
 }
@@ -1457,6 +1470,13 @@ fn paint_inner(g: &Gfx, scene: &Scene<'_>, layout: &Layout) {
                         }
                     }
                 }
+                ItemId::Keyboard => {
+                    let s = scene.system.kbd_label;
+                    let tw = text_width(g, s, Txt::Module);
+                    let cxm = (r.left + r.right) / 2;
+                    let ta = if hot { TEXT_ALPHA_HOT } else { TEXT_ALPHA };
+                    draw_text(g, &mut cv, s, cxm - tw / 2, mcy - lh / 2, Txt::Module, ta);
+                }
                 ItemId::ShowDesktop => cv.glyph(gx, gy, sys_icon, WHITE, glyph_a, &glyphs::show_desktop_shape),
                 ItemId::Start => cv.glyph(gx, gy, sys_icon, WHITE, glyph_a, &glyphs::windows_logo_shape),
                 ItemId::Power => cv.glyph(gx, gy, sys_icon, WHITE, glyph_a, &glyphs::power_shape),
@@ -1731,8 +1751,19 @@ mod tests {
             .map(String::from)
             .to_vec();
         let m = modules_from_names(&old);
-        assert_eq!(m.len(), 8);
+        assert_eq!(m.len(), 9);
         assert_eq!(m[4], ItemId::Battery);
+        // The keyboard-layout module (new in this version) lands right after the battery, before the clock.
+        assert_eq!(m[5], ItemId::Keyboard);
+    }
+
+    #[test]
+    fn keyboard_module_is_off_by_default_and_follows_the_option() {
+        let cfg = Config::default();
+        assert!(!visible_modules(&cfg, false).contains(&ItemId::Keyboard));
+        let on = Config { show_keyboard_layout: true, ..Config::default() };
+        assert!(visible_modules(&on, false).contains(&ItemId::Keyboard));
+        assert_eq!(module_name(ItemId::Keyboard), Some("keyboard"));
     }
 
     #[test]
@@ -1836,6 +1867,7 @@ mod tests {
                 net: NetStatus { kind: NetKind::Ethernet, bars: 0, internet: false },
                 usage: Usage { cpu: 0, ram: 0 },
                 battery: BatteryView::default(),
+                kbd_label: "EN",
             },
             plate: None,
             modules,

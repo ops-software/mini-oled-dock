@@ -398,6 +398,7 @@ pub(crate) fn module_label(name: &str) -> &'static str {
         "network" => t(k::SETTINGS_PAGES_NETWORK),
         "metrics" => t(k::SETTINGS_PAGES_SYSTEM_METRICS),
         "clock" => t(k::SETTINGS_PAGES_CLOCK),
+        "keyboard" => t(k::SETTINGS_PAGES_KEYBOARD_LAYOUT),
         "show_desktop" => t(k::SETTINGS_PAGES_SHOW_DESKTOP),
         "start" => t(k::SETTINGS_PAGES_START_BUTTON),
         "tray" => t(k::SETTINGS_PAGES_TRAY_ICONS),
@@ -932,7 +933,8 @@ fn buttons(icon: Glyph, label: &str, desc: Option<&str>, list: Vec<Button>) -> R
 }
 
 /// Modules with a plain on/off row on the Modules page (explicit: `config::MODULE_NAMES` also holds "tray").
-pub(crate) const MODULE_TOGGLES: [&str; 6] = ["notifications", "volume", "network", "metrics", "clock", "show_desktop"];
+pub(crate) const MODULE_TOGGLES: [&str; 7] =
+    ["notifications", "volume", "network", "metrics", "clock", "show_desktop", "keyboard"];
 
 /// `YYYY-MM-DD` of an RFC 3339 time; anything else is returned unchanged.
 pub(crate) fn short_date(rfc3339: &str) -> &str {
@@ -976,6 +978,7 @@ fn modules(c: &Config, ctx: &Ctx<'_>) -> Vec<Row> {
             "network" => glyphs::wifi_icon,
             "metrics" => glyphs::bars_shape,
             "clock" => glyphs::clock_shape,
+            "keyboard" => glyphs::keycap_shape,
             _ => glyphs::show_desktop_shape,
         }
     };
@@ -2242,7 +2245,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(names, ["notifications", "volume", "network", "metrics", "clock", "show_desktop", "tray"]);
+        assert_eq!(
+            names,
+            ["notifications", "volume", "network", "metrics", "clock", "show_desktop", "keyboard", "tray"]
+        );
         let bat =
             r.iter().find(|r| matches!(r.control, Control::Choice { setting: Setting::BatteryShow, .. })).unwrap();
         assert!(matches!(&bat.control, Control::Choice { options, selected: Some(0), .. } if options.len() == 3));

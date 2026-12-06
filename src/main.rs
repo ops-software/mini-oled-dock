@@ -53,14 +53,17 @@ mod calendar;
 mod clock;
 mod config;
 mod datadir;
+mod drag_hover;
 mod entry_points;
 mod files_child;
 mod glyphs;
 mod hook;
+mod hover_feed;
 mod i18n;
 mod icons;
 mod journal_ui;
 mod jumplist;
+mod kbd_layout;
 mod launcher;
 mod launcher_files;
 #[cfg(feature = "owner-probe")]
@@ -69,6 +72,7 @@ mod launcher_sys;
 mod logger;
 mod mem;
 mod metrics;
+mod mouse_hook;
 mod msg;
 mod net;
 mod notif;
@@ -144,7 +148,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use msg::{
     TIMER_ANIM, TIMER_APPS_DEBOUNCE, TIMER_CLOCK, TIMER_CONFIG_COALESCE, TIMER_HOUSEKEEPING, TIMER_HOVER_PICKER,
     TIMER_POLL, TIMER_RAM, TIMER_RECONCILE, TIMER_SECOND, TIMER_TRAY_REANNOUNCE, TIMER_TRIM, TIMER_UPDATE_CHECK,
-    WM_DOCK_CONFIG_APPLY, WM_DOCK_CONFIG_CHANGED, WM_DOCK_DIAG, WM_DOCK_NOTIF, WM_DOCK_OPEN_SETTINGS,
+    WM_DOCK_CONFIG_APPLY, WM_DOCK_CONFIG_CHANGED, WM_DOCK_DIAG, WM_DOCK_MOUSE, WM_DOCK_NOTIF, WM_DOCK_OPEN_SETTINGS,
     WM_DOCK_POPUP_CLOSED, WM_DOCK_QUIT_REQUEST, WM_DOCK_START_MENU, WM_DOCK_TASKBAR_EVENT, WM_DOCK_TOGGLE,
     WM_DOCK_TRAY_CHANGED, WM_DOCK_TRIM_KICK, WM_DOCK_UPDATE, WM_DOCK_WATCHDOG_EXITED, WM_DOCK_WINKEY,
 };
@@ -166,6 +170,7 @@ static CONSOLE_ATTACHED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HOOK_THREAD: RefCell<Option<hook::HookThread>> = const { RefCell::new(None) };
+    static MOUSE_HOOK: RefCell<Option<mouse_hook::MouseHook>> = const { RefCell::new(None) };
     static SHELL_THREAD: RefCell<Option<shell_thread::ShellHandle>> = const { RefCell::new(None) };
     static STOP_WATCHER: RefCell<Option<JoinHandle<()>>> = const { RefCell::new(None) };
 }
@@ -845,6 +850,10 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             trim_kick(h);
             LRESULT(0)
         }
+        WM_DOCK_MOUSE => {
+            hover_feed::on_message(wp.0, lp.0);
+            LRESULT(0)
+        }
         WM_DOCK_CONFIG_CHANGED => {
             if wp.0 == 1 {
                 if config::stop_watch() {
@@ -1298,6 +1307,9 @@ fn cleanup(h: HWND, inst: HINSTANCE) {
     if let Some(t) = HOOK_THREAD.with(|t| t.borrow_mut().take()) {
         hook::stop(t);
     }
+    if let Some(t) = MOUSE_HOOK.with(|t| t.borrow_mut().take()) {
+        mouse_hook::stop(t);
+    }
     apps::remove_winevent_hook();
     notif::stop();
     if let Some(s) = SHELL_THREAD.with(|s| s.borrow_mut().take()) {
@@ -1311,6 +1323,7 @@ fn cleanup(h: HWND, inst: HINSTANCE) {
     restore_console_mode();
     // The config watch's callback posts to the window: it ends first (and waits for a callback in progress).
     config::stop_watch();
+    hover_feed::stop();
     if !h.0.is_null() {
         // SAFETY: window created by this thread (WM_DESTROY also restores the taskbar: idempotent).
         if let Err(e) = unsafe { DestroyWindow(h) } {
@@ -1470,6 +1483,11 @@ fn setup_and_loop(h: HWND) -> Result<(), String> {
     // The window already exists (HWND_RAW set): the callback can post messages to it.
     let t = hook::start()?;
     HOOK_THREAD.with(|c| *c.borrow_mut() = Some(t));
+    // Drag hover (a file dragged onto a button brings its window up): without the hook the dock runs without it.
+    match mouse_hook::start() {
+        Ok(m) => MOUSE_HOOK.with(|c| *c.borrow_mut() = Some(m)),
+        Err(e) => log!("mouse hook not installed, drag hover disabled: {e}"),
+    }
     log!("running. Win alone = toggle, Ctrl+Alt+Q or Ctrl+C = exit");
     message_loop();
     Ok(())

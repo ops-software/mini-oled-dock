@@ -302,6 +302,8 @@
 "settings_pages.install_automatically" = "Install automatically"
 "settings_pages.installed_version" = "Installed version"
 "settings_pages.kept_for_your_account_only" = "Kept for your account only"
+"settings_pages.keyboard_layout" = "Keyboard layout"
+"settings_pages.keyboard_layout_help" = "Show the current input language (IT, EN) on the bar"
 "settings_pages.keyboard_shortcuts" = "Keyboard shortcuts"
 "settings_pages.language" = "Language"
 "settings_pages.last_action" = "Last action"
