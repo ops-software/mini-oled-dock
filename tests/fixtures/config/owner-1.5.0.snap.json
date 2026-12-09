@@ -53,6 +53,7 @@
   "show_volume_percent": true,
   "show_tray": true,
   "tray_show_all": false,
+  "tray_hide_new": false,
   "show_notifications": true,
   "show_volume": true,
   "show_network": false,
@@ -87,6 +88,7 @@
   "tray_hidden": [
     "alpha.exe#197480"
   ],
+  "tray_known": [],
   "app_order": [],
   "tray_order": [
     "11111111-2222-4333-8444-555555555551",

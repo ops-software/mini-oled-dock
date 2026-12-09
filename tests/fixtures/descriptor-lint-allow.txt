@@ -44,5 +44,5 @@ tray_hidden: empty help (en)
 tray_hidden: empty help (it)
 bar: glyph chevron_down_shape used by autohide, reveal
 bar: glyph clock_shape used by hide_delay_ms, show_delay_ms, show_seconds
-modules: glyph eye_icon used by tray_show_all, tray_hidden
+modules: glyph eye_icon used by tray_show_all, tray_hide_new, tray_hidden
 modules: glyph battery_icon used by show_battery, battery_percent_inside

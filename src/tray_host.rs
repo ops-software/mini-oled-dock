@@ -1236,6 +1236,167 @@ fn edit_user_hidden(c: &mut crate::config::Config, key: &str, hidden: bool) {
     }
 }
 
+// ------------------------------------------------------------------ new icons out of the bar (`tray_hide_new`)
+
+/// When `tray_hide_new` is first seen on with an empty `tray_known`, the icons registering in this window are taken as
+/// already seen (a `tray_hide_new` switched on by hand in `config.json`: the apps register their icons again one by
+/// one when the dock starts, and none of them should leave the bar for it).
+const HIDE_NEW_SEED_MS: u64 = 30_000;
+
+/// The seed window of `tray_hide_new` in this run (see `HIDE_NEW_SEED_MS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeedWindow {
+    /// The option not seen on yet (or switched off from Settings since).
+    Unset,
+    /// Seen on with an empty `tray_known` at this instant.
+    Open(Instant),
+    /// No seed: the option was seen on with icons already known, the window has run out, or Settings switched it on
+    /// (`apply_hide_new` recorded the tray of that moment).
+    Closed,
+}
+
+/// Whether the icons of a `NIM_ADD` at `now` are learned as already seen (`learn_keys`'s `seed`); None while the option
+/// is off (nothing to learn, `w` untouched). The window opens the first time the option is seen on with an empty
+/// `tray_known`, not at the dock's first `NIM_ADD`. Pure (tested).
+fn seed_now(w: &mut SeedWindow, on: bool, known_empty: bool, now: Instant) -> Option<bool> {
+    if !on {
+        return None;
+    }
+    if *w == SeedWindow::Unset {
+        *w = if known_empty { SeedWindow::Open(now) } else { SeedWindow::Closed };
+    }
+    match *w {
+        SeedWindow::Open(since) if now.saturating_duration_since(since) < Duration::from_millis(HIDE_NEW_SEED_MS) => {
+            Some(true)
+        }
+        _ => {
+            *w = SeedWindow::Closed;
+            Some(false)
+        }
+    }
+}
+
+/// Settings switched `tray_hide_new`: on, the tray of that moment is recorded (`apply_hide_new`), so no window opens;
+/// off, `tray_known` is emptied, and the option seen on again later (a hand edit) opens one. Pure (tested).
+fn seed_on_switch(w: &mut SeedWindow, on: bool) {
+    *w = if on { SeedWindow::Closed } else { SeedWindow::Unset };
+}
+
+static SEED: Mutex<SeedWindow> = Mutex::new(SeedWindow::Unset);
+
+fn seed_window() -> MutexGuard<'static, SeedWindow> {
+    SEED.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether a `tray_known` write that `failed` (or not) is logged: once per run of failures in a row, so a read-only
+/// `config.json` does not add a line at every `NIM_ADD`. `last` holds whether the previous write failed.
+fn known_write_logs(last: &AtomicBool, failed: bool) -> bool {
+    !last.swap(failed, Relaxed) && failed
+}
+
+static KNOWN_WRITE_FAILED: AtomicBool = AtomicBool::new(false);
+
+fn has_key(list: &[String], key: &str) -> bool {
+    list.iter().any(|k| k.eq_ignore_ascii_case(key))
+}
+
+/// Records the `keys` not yet in `tray_known`; unless `seed`, each of them also goes into `tray_hidden` (once). Over
+/// `TRAY_KNOWN_CAP` keys the list drops first the oldest ones that are in `tray_hidden` (learned again, such a key
+/// stays hidden, so nothing moves), then the oldest of the rest: the icons the user keeps in the bar, learned at the
+/// switch-on and never refreshed, are not the first to go. Returns how many keys were hidden. Pure (tested).
+fn learn_keys(c: &mut crate::config::Config, keys: &[String], seed: bool) -> usize {
+    let mut hidden = 0;
+    for key in keys {
+        if key.is_empty() || has_key(&c.tray_known, key) {
+            continue;
+        }
+        c.tray_known.push(key.clone());
+        if !seed && !has_key(&c.tray_hidden, key) {
+            c.tray_hidden.push(key.clone());
+            hidden += 1;
+        }
+    }
+    let mut over = c.tray_known.len().saturating_sub(crate::config::TRAY_KNOWN_CAP);
+    if over > 0 {
+        let hidden_keys = &c.tray_hidden;
+        c.tray_known.retain(|k| {
+            let evict = over > 0 && has_key(hidden_keys, k);
+            over -= usize::from(evict);
+            !evict
+        });
+        c.tray_known.drain(..over);
+    }
+    hidden
+}
+
+/// The edit behind `set_hide_new` (and the Settings fallback without the live icons): on, the `keys` in the tray
+/// now are the icons already seen; off, the list is emptied (switching on again starts from the tray of that
+/// moment). `tray_hidden` is never touched here.
+pub fn apply_hide_new(c: &mut crate::config::Config, on: bool, keys: &[String]) {
+    c.tray_hide_new = on;
+    c.tray_known.clear();
+    if on {
+        learn_keys(c, keys, true);
+    }
+}
+
+/// The keys of the icons the bar could show (all but the system ones of `tray_hidden_guids`), as `collect` makes them.
+fn hostable_keys(cfg: &crate::config::Config) -> Vec<String> {
+    let st = state();
+    let keys = item_keys(&st.items, &owner_alive);
+    st.items.iter().zip(keys).filter(|(t, _)| !guid_hidden(cfg, t)).map(|(_, k)| k).collect()
+}
+
+/// Switches `tray_hide_new` from the Settings window: on, the icons in the tray now keep their place. Atomic
+/// config write; `WM_DOCK_TRAY_CHANGED` to the UI.
+pub fn set_hide_new(on: bool) {
+    let keys = hostable_keys(&crate::config::get());
+    // Held across the write: a `NIM_ADD` that reads the new config waits here and finds the window as this sets it.
+    let mut w = seed_window();
+    match crate::config::modify(|c| apply_hide_new(c, on, &keys)) {
+        Ok(()) => {
+            seed_on_switch(&mut w, on);
+            drop(w);
+            log!("tray: hide new icons {} ({} known)", if on { "on" } else { "off" }, if on { keys.len() } else { 0 });
+            post_ui(2);
+        }
+        Err(e) => log!("tray: saving tray_hide_new failed: {e}"),
+    }
+}
+
+/// After a `NIM_ADD` (on its `tray-name` thread, after the key migration): with `tray_hide_new` on, the icons not seen
+/// before go out of the bar, but for the seed window (`seed_now`).
+fn learn_new_icons() {
+    // The config is read under the window's lock: a `NIM_ADD` racing a Settings switch then sees the config and the
+    // window as `set_hide_new` left them both, not the old config against the new window.
+    let mut w = seed_window();
+    let cfg = crate::config::get();
+    let seed = seed_now(&mut w, cfg.tray_hide_new, cfg.tray_known.is_empty(), Instant::now());
+    drop(w);
+    let Some(seed) = seed else {
+        return;
+    };
+    let keys = hostable_keys(&cfg);
+    if keys.iter().all(|k| k.is_empty() || has_key(&cfg.tray_known, k)) {
+        return; // Nothing new: no file write.
+    }
+    let mut hidden = 0;
+    let saved = crate::config::modify(|c| {
+        if c.tray_hide_new {
+            hidden = learn_keys(c, &keys, seed);
+        }
+    });
+    if known_write_logs(&KNOWN_WRITE_FAILED, saved.is_err()) {
+        if let Err(e) = &saved {
+            log!("tray: saving tray_known failed: {e}");
+        }
+    }
+    if saved.is_ok() && hidden > 0 {
+        log!("tray: {hidden} new icon(s) kept out of the bar (tray_hide_new)");
+        post_ui(2);
+    }
+}
+
 /// Side (physical px) to scale the bitmaps to (`Metrics::px(16)`); on change the host thread rescales from the
 /// sources and posts `WM_DOCK_TRAY_CHANGED` (1). Called by the UI at startup and on every DPI change.
 pub fn set_icon_px(px: u32) {
@@ -2412,6 +2573,7 @@ fn handle_nim(wp: WPARAM, lp: LPARAM, bytes: &[u8]) -> LRESULT {
             // instead of taking the first icon's place by position.
             let seen = seen_of(&state().items, &exe, &owner_alive);
             migrate_keys(&exe, &seen);
+            learn_new_icons();
             if name.is_empty() {
                 return;
             }
@@ -3078,6 +3240,157 @@ mod tests {
         edit_user_hidden(&mut c, "slack.exe|0", false);
         edit_user_hidden(&mut c, "other.exe|0", true);
         assert_eq!(c.tray_hidden, vec!["slack.exe|0".to_string(), "later.exe|0".to_string()]);
+    }
+
+    #[test]
+    fn a_new_icon_goes_out_of_the_bar_once_and_a_known_one_stays() {
+        let mut c = crate::config::Config { tray_hide_new: true, ..Default::default() };
+        apply_hide_new(&mut c, true, &["slack.exe|0".into(), "Teams.exe|0".into()]);
+        assert_eq!(c.tray_known, vec!["slack.exe|0".to_string(), "Teams.exe|0".to_string()]);
+        assert!(c.tray_hidden.is_empty(), "switching on moves no icon");
+        // The icons already in the tray (any case) are not new; a later one is hidden, once.
+        let now: Vec<String> = vec!["SLACK.exe|0".into(), "teams.exe|0".into(), "later.exe|0".into()];
+        assert_eq!(learn_keys(&mut c, &now, false), 1);
+        assert_eq!(c.tray_hidden, vec!["later.exe|0".to_string()]);
+        assert_eq!(learn_keys(&mut c, &now, false), 0);
+        // The user shows it again: seen, so it stays in the bar from then on.
+        edit_user_hidden(&mut c, "later.exe|0", false);
+        assert_eq!(learn_keys(&mut c, &now, false), 0);
+        assert!(c.tray_hidden.is_empty() && c.tray_known.len() == 3);
+    }
+
+    #[test]
+    fn a_seed_records_without_hiding_and_switching_off_forgets_the_icons() {
+        let mut c = crate::config::Config { tray_hidden: vec!["old.exe|0".into()], ..Default::default() };
+        assert_eq!(learn_keys(&mut c, &["a.exe|0".into(), String::new()], true), 0);
+        assert_eq!(c.tray_known, vec!["a.exe|0".to_string()]);
+        // A key the user hid already is recorded, never listed twice.
+        assert_eq!(learn_keys(&mut c, &["old.exe|0".into()], false), 0);
+        assert_eq!(c.tray_hidden, vec!["old.exe|0".to_string()]);
+        apply_hide_new(&mut c, false, &["b.exe|0".into()]);
+        assert!(!c.tray_hide_new && c.tray_known.is_empty());
+        assert_eq!(c.tray_hidden, vec!["old.exe|0".to_string()], "the user's choices are kept");
+    }
+
+    #[test]
+    fn the_known_list_keeps_the_newest_keys() {
+        let cap = crate::config::TRAY_KNOWN_CAP;
+        let mut c = crate::config::Config::default();
+        let keys: Vec<String> = (0..cap + 3).map(|i| format!("app{i}.exe|0")).collect();
+        learn_keys(&mut c, &keys, true);
+        assert_eq!(c.tray_known.len(), cap);
+        assert_eq!(c.tray_known[0], "app3.exe|0");
+        assert_eq!(c.tray_known.last(), keys.last());
+    }
+
+    #[test]
+    fn a_hand_edit_on_after_the_start_learns_the_icons_present_and_hides_none() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut w = SeedWindow::Unset;
+        let mut c = crate::config::Config::default();
+        // Off at start: the NIM_ADDs of the first seconds open no window.
+        assert_eq!(seed_now(&mut w, false, true, at(0)), None);
+        assert_eq!(seed_now(&mut w, false, true, at(5)), None);
+        // Switched on by hand in config.json, first seen at 31 s: the icons in the tray now are seen, none hidden.
+        c.tray_hide_new = true;
+        let present: Vec<String> = vec!["slack.exe|0".into(), "teams.exe|0".into()];
+        let seed = seed_now(&mut w, true, c.tray_known.is_empty(), at(31)).unwrap();
+        assert!(seed, "the window starts when the option is seen on");
+        assert_eq!(learn_keys(&mut c, &present, seed), 0);
+        assert!(c.tray_hidden.is_empty() && c.tray_known.len() == 2);
+        assert_eq!(seed_now(&mut w, true, false, at(60)), Some(true));
+        // Once the window has run out, a new icon goes out of the bar.
+        let later: Vec<String> = vec!["slack.exe|0".into(), "teams.exe|0".into(), "later.exe|0".into()];
+        let seed = seed_now(&mut w, true, false, at(62)).unwrap();
+        assert!(!seed);
+        assert_eq!(learn_keys(&mut c, &later, seed), 1);
+        assert_eq!(c.tray_hidden, vec!["later.exe|0".to_string()]);
+    }
+
+    #[test]
+    fn on_at_start_with_nothing_known_seeds_for_the_window_then_hides() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut w = SeedWindow::Unset;
+        assert_eq!(seed_now(&mut w, true, true, at(0)), Some(true));
+        assert_eq!(seed_now(&mut w, true, false, at(HIDE_NEW_SEED_MS - 1)), Some(true));
+        assert_eq!(seed_now(&mut w, true, false, at(HIDE_NEW_SEED_MS)), Some(false));
+        // Closed for the rest of the run, even with the list empty again.
+        assert_eq!(seed_now(&mut w, true, true, at(HIDE_NEW_SEED_MS + 1)), Some(false));
+        // On at start with icons already known: no window at all.
+        let mut w = SeedWindow::Unset;
+        assert_eq!(seed_now(&mut w, true, false, at(0)), Some(false));
+        assert_eq!(seed_now(&mut w, true, true, at(1)), Some(false));
+    }
+
+    #[test]
+    fn a_settings_switch_on_opens_no_window_and_a_switch_off_lets_a_hand_edit_open_one() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        for present in [vec!["slack.exe|0".to_string()], Vec::new()] {
+            let mut w = SeedWindow::Unset;
+            let mut c = crate::config::Config::default();
+            assert_eq!(seed_now(&mut w, false, true, at(1)), None);
+            // Switched on from Settings at 10 s: the tray of that moment is recorded there (empty or not).
+            apply_hide_new(&mut c, true, &present);
+            seed_on_switch(&mut w, true);
+            // A new icon at 20 s is new.
+            let mut now = present.clone();
+            now.push("new.exe|0".into());
+            let seed = seed_now(&mut w, c.tray_hide_new, c.tray_known.is_empty(), at(20)).unwrap();
+            assert!(!seed);
+            assert_eq!(learn_keys(&mut c, &now, seed), 1);
+            assert_eq!(c.tray_hidden, vec!["new.exe|0".to_string()]);
+            // Switched off from Settings, then on by hand with the list it emptied: the window opens again.
+            apply_hide_new(&mut c, false, &[]);
+            seed_on_switch(&mut w, false);
+            assert_eq!(seed_now(&mut w, true, true, at(100)), Some(true));
+        }
+    }
+
+    #[test]
+    fn with_the_option_off_nothing_is_learned_and_the_window_is_left_alone() {
+        let t0 = Instant::now();
+        for start in [SeedWindow::Unset, SeedWindow::Open(t0), SeedWindow::Closed] {
+            let mut w = start;
+            for known_empty in [true, false] {
+                assert_eq!(seed_now(&mut w, false, known_empty, t0 + Duration::from_secs(40)), None);
+                assert_eq!(w, start);
+            }
+        }
+    }
+
+    #[test]
+    fn the_known_list_drops_the_hidden_keys_first() {
+        let cap = crate::config::TRAY_KNOWN_CAP;
+        let mut c = crate::config::Config::default();
+        let kept: Vec<String> = (0..15).map(|i| format!("kept{i}.exe|0")).collect();
+        apply_hide_new(&mut c, true, &kept);
+        // 300 new icons, one NIM_ADD each: all hidden.
+        for i in 0..300 {
+            assert_eq!(learn_keys(&mut c, &[format!("new{i}.exe|0")], false), 1);
+        }
+        assert_eq!(c.tray_known.len(), cap);
+        assert!(kept.iter().all(|k| has_key(&c.tray_known, k)), "the icons kept in the bar stay known");
+        assert!(kept.iter().all(|k| !has_key(&c.tray_hidden, k)));
+        assert!(has_key(&c.tray_known, "new299.exe|0") && !has_key(&c.tray_known, "new0.exe|0"));
+        // Seen again, the kept icons stay in the bar; an evicted hidden key stays hidden and is not listed twice.
+        let mut again = kept.clone();
+        again.push("new0.exe|0".into());
+        let hidden = c.tray_hidden.len();
+        assert_eq!(learn_keys(&mut c, &again, false), 0);
+        assert_eq!(c.tray_hidden.len(), hidden);
+        assert_eq!(c.tray_known.len(), cap);
+    }
+
+    #[test]
+    fn a_failed_known_write_is_logged_once_in_a_row() {
+        let last = AtomicBool::new(false);
+        assert!(known_write_logs(&last, true));
+        assert!(!known_write_logs(&last, true));
+        assert!(!known_write_logs(&last, false));
+        assert!(known_write_logs(&last, true));
     }
 
     #[test]

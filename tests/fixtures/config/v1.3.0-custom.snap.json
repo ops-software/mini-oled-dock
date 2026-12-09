@@ -44,6 +44,7 @@
   "show_volume_percent": false,
   "show_tray": false,
   "tray_show_all": false,
+  "tray_hide_new": false,
   "show_notifications": false,
   "show_volume": false,
   "show_network": false,
@@ -78,6 +79,7 @@
     "discord.exe#1",
     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
   ],
+  "tray_known": [],
   "app_order": [
     "steam.exe",
     "code.exe"

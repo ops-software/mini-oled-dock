@@ -163,6 +163,9 @@ pub(crate) enum Setting {
     TrustElevatedTray,
     /// `config.tray_show_all`: every tray icon in the bar (`tray_hidden` ignored, kept).
     TrayShowAll,
+    /// `config.tray_hide_new`: new tray icons start out of the bar. A click gives `Effect::TrayHideNew`, because
+    /// switching it on takes the icons in the tray now as already seen (`tray_host::set_hide_new`).
+    TrayHideNew,
     /// `launcher.enabled`.
     LauncherOn,
     /// `launcher.chord`: Alt+Space / Alt+Shift+Space / Off.
@@ -568,6 +571,7 @@ pub(crate) fn is_on(c: &Config, s: Setting) -> bool {
         Setting::UpdateCheck => c.update_check,
         Setting::UpdateAutoInstall => c.update_auto_install,
         Setting::TrayShowAll => c.tray_show_all,
+        Setting::TrayHideNew => c.tray_hide_new,
         Setting::Module(n) => c.module_visible(n),
         Setting::LauncherOn => c.launcher.enabled,
         Setting::LauncherLearn => c.launcher.learn,
@@ -598,6 +602,9 @@ pub(crate) fn flip(c: &mut Config, s: Setting) {
         Setting::UpdateCheck => c.update_check = !c.update_check,
         Setting::UpdateAutoInstall => c.update_auto_install = !c.update_auto_install,
         Setting::TrayShowAll => c.tray_show_all = !c.tray_show_all,
+        // The Settings window goes through `tray_host::set_hide_new` (it knows the icons in the tray now); this is
+        // the same edit with no icon to take as seen.
+        Setting::TrayHideNew => crate::tray_host::apply_hide_new(c, !c.tray_hide_new, &[]),
         Setting::Module(n) => {
             let on = c.module_visible(n);
             c.set_module_visible(n, !on);
@@ -857,6 +864,8 @@ pub(crate) enum Effect {
     TogglePicker(SwatchSet),
     ToggleChooser,
     TrayVisible { key: String, hidden: bool },
+    /// Switches `tray_hide_new` to this value (`tray_host::set_hide_new`).
+    TrayHideNew(bool),
     TrustElevated(bool),
     Run(Action),
     /// Opens or closes a part of the Safety page.
@@ -871,6 +880,7 @@ pub(crate) fn click(row: &Row, part: Option<usize>, ctx: &Ctx<'_>) -> Effect {
             _ => Effect::None,
         },
         Control::Toggle { setting: Setting::TrustElevatedTray, on, enabled: true } => Effect::TrustElevated(!*on),
+        Control::Toggle { setting: Setting::TrayHideNew, on, enabled: true } => Effect::TrayHideNew(!*on),
         Control::Toggle { setting, enabled, .. } => {
             if *enabled {
                 Effect::Save(Edit::Flip(*setting))
@@ -1021,6 +1031,13 @@ fn modules(c: &Config, ctx: &Ctx<'_>) -> Vec<Row> {
             Some(t(k::SETTINGS_PAGES_SHOW_EVERY_TRAY_ICON_IN)),
             c,
             Setting::TrayShowAll,
+        ));
+        v.push(toggle(
+            glyphs::eye_icon,
+            t(k::SETTINGS_PAGES_HIDE_NEW_ICONS),
+            Some(t(k::SETTINGS_PAGES_HIDE_NEW_ICONS_HELP)),
+            c,
+            Setting::TrayHideNew,
         ));
         v.push(row(
             glyphs::eye_icon,
@@ -2267,6 +2284,31 @@ mod tests {
     }
 
     #[test]
+    fn hide_new_icons_switch_goes_through_the_tray_host_and_its_fallback_forgets_the_icons() {
+        let st = idle();
+        for on in [false, true] {
+            let c = Config { tray_hide_new: on, ..Config::default() };
+            let cx = ctx(&[], &st);
+            let r = rows(Page::Modules, &c, &cx);
+            let k = r
+                .iter()
+                .position(|r| matches!(r.control, Control::Toggle { setting: Setting::TrayHideNew, .. }))
+                .unwrap();
+            assert_eq!(r[k].control, Control::Toggle { setting: Setting::TrayHideNew, on, enabled: true });
+            assert!(r[k].desc.is_some());
+            // The click asks the tray host, which knows the icons in the tray now.
+            assert_eq!(click(&r[k], None, &cx), Effect::TrayHideNew(!on));
+        }
+        // The plain edit (no live icons): on with nothing seen yet, off with the list emptied.
+        let mut c = Config { tray_known: vec!["a.exe|0".into()], ..Config::default() };
+        apply_edit(&mut c, Edit::Flip(Setting::TrayHideNew), &[]);
+        assert!(c.tray_hide_new && c.tray_known.is_empty());
+        c.tray_known.push("b.exe|0".into());
+        apply_edit(&mut c, Edit::Flip(Setting::TrayHideNew), &[]);
+        assert!(!c.tray_hide_new && c.tray_known.is_empty());
+    }
+
+    #[test]
     fn elevated_tray_toggle_reflects_and_flips_the_hklm_switch() {
         let st = idle();
         let mut c = Config::default();
@@ -2280,10 +2322,12 @@ mod tests {
             let k = find(&r).unwrap();
             assert_eq!(r[k].control, Control::Toggle { setting: Setting::TrustElevatedTray, on, enabled: true });
             assert!(r[k].desc.is_some());
-            // In the Tray section, between the module toggle and the "Show all" switch above the chooser.
+            // In the Tray section, between the module toggle and the "Show all" and "Hide new icons" switches above
+            // the chooser.
             assert_eq!(r[k - 1].control, Control::Toggle { setting: Setting::Module("tray"), on: true, enabled: true });
             assert_eq!(r[k + 1].control, Control::Toggle { setting: Setting::TrayShowAll, on: false, enabled: true });
-            assert_eq!(r[k + 2].control, Control::Chooser { open: false });
+            assert_eq!(r[k + 2].control, Control::Toggle { setting: Setting::TrayHideNew, on: false, enabled: true });
+            assert_eq!(r[k + 3].control, Control::Chooser { open: false });
             // The click asks for the HKLM write, never a config edit.
             assert_eq!(click(&r[k], None, &cx), Effect::TrustElevated(!on));
         }
