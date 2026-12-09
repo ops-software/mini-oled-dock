@@ -93,6 +93,11 @@ fn build_number() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// The preferred mode is process-wide, so the tests that call init() take turns: another init() between a
+    /// test's set_raw(0) and its own init() would hand back the mode 2 it set instead of the 0 under test.
+    static MODE: Mutex<()> = Mutex::new(());
 
     #[test]
     fn plan_by_build() {
@@ -108,6 +113,7 @@ mod tests {
 
     #[test]
     fn init_never_panics() {
+        let _turn = MODE.lock().unwrap_or_else(|e| e.into_inner());
         init();
     }
 
@@ -130,6 +136,7 @@ mod tests {
                 f(mode)
             }
         };
+        let _turn = MODE.lock().unwrap_or_else(|e| e.into_inner());
         init();
         assert_eq!(set_raw(FORCE_DARK), FORCE_DARK, "init left the process on ForceDark");
         assert_eq!(set_raw(0), FORCE_DARK, "a handler sets the default mode");

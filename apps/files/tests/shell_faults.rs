@@ -876,12 +876,17 @@ fn per_user_classes_unused() -> Option<String> {
 /// GetImage), plus the modes that may raise Windows Error Reporting. Every request gets its Fallback within its
 /// deadline, and no dialog appears. Icons load only a file whose icon is its own, so a registered icon handler is
 /// never run: those requests end with ReqDone, the fault never reached.
-/// Not applicable where per_user_classes_unused says so and the first fault did not
-/// fire either; the reason is printed.
+/// Not applicable where per_user_classes_unused says so; the reason is printed. That is decided before the first
+/// host starts: a first menu on a cold machine can end in a Deadline Fallback without any handler having run, so the
+/// outcome of the first fault cannot tell whether the registered classes load.
 #[test]
 #[ignore = "disposable: CI files-disposable job only"]
 fn disposable_registered_faults() {
     common::disposable();
+    if let Some(why) = per_user_classes_unused() {
+        println!("disposable_registered_faults: not applicable: {why}");
+        return;
+    }
     let root = TempRoot::new("registered");
     let cases = [
         ("die", "menu", CallKindOf::Menu),
@@ -912,12 +917,6 @@ fn disposable_registered_faults() {
         });
         let got = image_or_menu_end(&c, req);
         println!("disposable: {mode} at {point}: {:?}", got.last());
-        if (mode, point) == ("die", "menu") && !matches!(got.last(), Some(ShellReply::Fallback { .. })) {
-            if let Some(why) = per_user_classes_unused() {
-                println!("disposable_registered_faults: not applicable: {why}");
-                return;
-            }
-        }
         if matches!(kind, CallKindOf::Icon) {
             assert_eq!(got.last(), Some(&ShellReply::Evt(ShellEvt::ReqDone { req })), "{mode} at {point}: {got:?}");
             assert!(!gone(pid, Duration::ZERO), "{mode} at {point}: the fault was never reached");

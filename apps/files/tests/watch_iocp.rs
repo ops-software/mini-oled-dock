@@ -146,13 +146,22 @@ fn missing_folder_is_an_open_error() {
 fn coalesces() {
     let root = TempRoot::new("watch_coalesces");
     let r = rig();
+    // The rule is that a watch's deliveries are at least 100 ms apart, not a fixed count: how many windows the burst
+    // spans depends on how fast this thread makes the files (a busy runner spreads them over more than 200 ms). Every
+    // delivery falls between `start` and the end of the wait, so n of them need at least (n - 1) x 100 ms there.
+    let start = Instant::now();
     let id = r.w.watch(&wide(root.path()), Gen(1)).unwrap();
     for i in 0..100 {
         root.file(&format!("f{i:03}.txt"), b"");
     }
     assert!(r.wait(SEEN, |e| names_with(e, id, ChangeAction::Added).len() >= 100));
+    let elapsed = start.elapsed();
     let deliveries = r.events().iter().filter(|e| matches!(e, WatchEvent::Changes { .. })).count();
-    assert!(deliveries <= 3, "100 creates arrived in {deliveries} deliveries");
+    let gaps = u32::try_from(deliveries.saturating_sub(1)).unwrap();
+    assert!(
+        Duration::from_millis(100) * gaps <= elapsed,
+        "100 creates arrived in {deliveries} deliveries within {elapsed:?}: some less than 100 ms apart"
+    );
     r.w.unwatch(id);
 }
 

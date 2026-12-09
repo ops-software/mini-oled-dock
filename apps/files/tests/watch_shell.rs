@@ -38,22 +38,41 @@ fn fallback_forced_on_temp() {
         seen.iter().any(|e| matches!(e, WatchEvent::Limited { id: i, gen } if *i == id && *gen == Gen(5))),
         "the watch is reported as limited: {seen:?}"
     );
-    // The shell sets up its own watch of a newly registered folder asynchronously: a change made in the first moments
-    // is not reported (measured here: it was missed with no pause). The test waits it out; a folder that really takes
-    // this path (a share) is rarely changed in the instant it is opened.
-    std::thread::sleep(Duration::from_millis(1500));
+    // The shell sets up its own watch of a newly registered folder asynchronously and says nothing when it is done: a
+    // change made in the first moments is not reported (measured here: it was missed with no pause), and how long that
+    // takes depends on the machine. So the folder is probed with a new file every 250 ms until the shell reports any
+    // create; from then on the registration is live, and the file made next must be reported. A watch that never
+    // reports anything still fails, after the deadline.
+    let has_added = |seen: &[WatchEvent], want: &dyn Fn(&[u8]) -> bool| {
+        seen.iter().any(|e| match e {
+            WatchEvent::Changes { id: i, items, .. } => {
+                *i == id && items.iter().any(|c| c.action == ChangeAction::Added && want(&c.name))
+            }
+            _ => false,
+        })
+    };
+    let probing = Instant::now();
+    let mut probes = 0;
+    let live = loop {
+        root.file(&format!("probe{probes}.txt"), b"x");
+        probes += 1;
+        let _ = rx.recv_timeout(Duration::from_millis(250));
+        seen.extend(w.drain());
+        if has_added(&seen, &|_| true) {
+            break true;
+        }
+        if probing.elapsed() > Duration::from_secs(10) {
+            break false;
+        }
+    };
+    println!("fallback: live after {} ms, {probes} probes", probing.elapsed().as_millis());
+    assert!(live, "no Added for any of {probes} probe creates through the shell fallback: {seen:?}");
     root.file("made.txt", b"x");
     let start = Instant::now();
     let found = loop {
         let _ = rx.recv_timeout(Duration::from_millis(100));
         seen.extend(w.drain());
-        let hit = seen.iter().any(|e| match e {
-            WatchEvent::Changes { id: i, items, .. } => {
-                *i == id && items.iter().any(|c| c.action == ChangeAction::Added && &*c.name == b"made.txt")
-            }
-            _ => false,
-        });
-        if hit {
+        if has_added(&seen, &|n| n == b"made.txt") {
             break true;
         }
         if start.elapsed() > Duration::from_secs(10) {
