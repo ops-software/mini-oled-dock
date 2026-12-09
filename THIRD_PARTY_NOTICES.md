@@ -259,7 +259,7 @@ Every normal dependency of dock.exe and of tasks.exe, compile-time macro crates 
 
 ### Licence text 1
 
-Used by: accesskit 0.25.2, accesskit_consumer 0.39.2, accesskit_windows 0.35.2, itoa 1.0.18, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, syn 2.0.119, syn 3.0.9, unicode-ident 1.0.27, zmij 1.0.23
+Used by: accesskit 0.25.2, accesskit_consumer 0.39.2, accesskit_windows 0.35.2, itoa 1.0.18, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, syn 2.0.119, syn 3.0.9, unicode-ident 1.0.27, zmij 1.0.23
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -555,7 +555,7 @@ limitations under the License.
 
 ### Licence text 5
 
-Used by: itoa 1.0.18, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, syn 2.0.119, syn 3.0.9, unicode-ident 1.0.27
+Used by: itoa 1.0.18, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, syn 2.0.119, syn 3.0.9, unicode-ident 1.0.27
 
 ```
                               Apache License
