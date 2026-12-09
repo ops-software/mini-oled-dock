@@ -285,6 +285,8 @@
 "settings_pages.forget_history" = "Dimentica la cronologia"
 "settings_pages.games_keep_their_keys_exclusive" = "I giochi tengono i loro tasti; lo schermo intero esclusivo passa sempre"
 "settings_pages.hide_delay" = "Ritardo di scomparsa"
+"settings_pages.hide_new_icons" = "Nascondi le nuove icone"
+"settings_pages.hide_new_icons_help" = "Un'icona che compare per la prima volta resta fuori dalla barra"
 "settings_pages.history" = "Cronologia"
 "settings_pages.icon" = "Icona"
 "settings_pages.icon_name" = "Icona + nome"

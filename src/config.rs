@@ -1388,6 +1388,35 @@ options! {
                 takeover: None,
             },
         },
+        /// true = a tray icon the dock has not seen before starts out of the bar (its key goes into `tray_hidden`
+        /// the first time it registers; `tray_known` holds the keys already seen). Switching it on from Settings takes
+        /// the icons in the tray at that moment as seen, so none of them moves. Default: false.
+        pub tray_hide_new: bool = false => {
+            json: "tray_hide_new",
+            slot: 62,
+            fmt: Raw,
+            gap: true,
+            guide: "true = a tray icon that appears for the first time starts in the tray popup, not in the bar: its key is\n\
+                 added to \"tray_hidden\" and you show it with its switch. Icons already seen (\"tray_known\") keep their place.",
+            since: 1,
+            reason: "New tray icons start out of the bar, off by default.",
+            ui: Some {
+                page: PageId("modules"),
+                section: SecId("tray"),
+                order: 12,
+                control: Control::Toggle,
+                label: || t(k::SETTINGS_PAGES_HIDE_NEW_ICONS),
+                help: || t(k::SETTINGS_PAGES_HIDE_NEW_ICONS_HELP),
+                glyph: "eye_icon",
+                keywords: &[],
+                range: None,
+                scope: Scope::Global,
+                profileable: false,
+                visible_when: Some(Cond { json: "show_tray", equals: "true" }),
+                cost: None,
+                takeover: None,
+            },
+        },
         /// Per-module visibility of the system modules (see `MODULE_NAMES` / `module_visible`).
         /// A hidden module is not laid out and costs nothing: no timer, no polling, nothing loaded.
         pub show_notifications: bool = true => {
@@ -2002,7 +2031,7 @@ options! {
             ui: Some {
                 page: PageId("modules"),
                 section: SecId("tray"),
-                order: 12,
+                order: 13,
                 control: Control::List,
                 label: || t(k::SETTINGS_PAGES_CHOOSE_VISIBLE_ICONS),
                 help: || "",
@@ -2015,6 +2044,21 @@ options! {
                 cost: None,
                 takeover: None,
             },
+        },
+        /// Keys (as in `tray_hidden`) of the tray icons already seen while `tray_hide_new` is on; an icon whose key is
+        /// missing is new. Written by the dock; emptied when `tray_hide_new` is switched off from Settings; capped at
+        /// `TRAY_KNOWN_CAP` keys (the oldest fall off). Default: empty.
+        pub tray_known: Vec<String> = Vec::new() => {
+            json: "tray_known",
+            slot: 63,
+            fmt: Block,
+            gap: true,
+            guide: "Tray icons the dock has already seen while \"tray_hide_new\" is on (same keys as \"tray_hidden\").\n\
+                 Managed by the dock: an icon not listed here is new. Empty it to have every icon you see next taken\n\
+                 as already seen during the first 30 seconds after the dock starts.",
+            since: 1,
+            reason: "Internal: the tray icons already seen, for tray_hide_new.",
+            ui: None,
         },
         /// Relative order of the app entries that are NOT pinned (their keys). Pinned entries use the
         /// `pinned` array order. Apps missing from the list go last, in the order they were first seen.
@@ -2277,6 +2321,8 @@ options! {
 /// Maximum number of keys kept in `app_order` / `tray_order` (the oldest, not-seen-recently ones fall off).
 pub const APP_ORDER_CAP: usize = 64;
 pub const TRAY_ORDER_CAP: usize = 128;
+/// Maximum number of keys kept in `tray_known` (the oldest fall off).
+pub const TRAY_KNOWN_CAP: usize = 256;
 
 /// Default order of the system modules (names accepted by `modules_order`).
 pub const DEFAULT_MODULES_ORDER: [&str; 8] =
@@ -3891,6 +3937,20 @@ mod tests {
         let back = parse(&render(&c)).unwrap();
         assert!(back.show_keyboard_layout);
         assert!(render(&d).contains("\"show_keyboard_layout\": false"));
+    }
+
+    #[test]
+    fn tray_hide_new_defaults_off_and_round_trips_with_the_known_keys() {
+        let d = parse("{}").unwrap();
+        assert!(!d.tray_hide_new && d.tray_known.is_empty());
+        let c =
+            parse("{\"tray_hide_new\": true, \"tray_known\": [\"a.exe|0\", \"7820ae73-23e3-4229-82c1-e41cb67d5b9c\"]}")
+                .unwrap();
+        assert!(c.tray_hide_new && c.extra.is_empty());
+        let back = parse(&render(&c)).unwrap();
+        assert!(back.tray_hide_new);
+        assert_eq!(back.tray_known, c.tray_known);
+        assert!(render(&d).contains("\"tray_hide_new\": false"));
     }
 
     #[test]

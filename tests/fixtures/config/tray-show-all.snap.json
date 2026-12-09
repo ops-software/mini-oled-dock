@@ -27,6 +27,7 @@
   "show_volume_percent": true,
   "show_tray": true,
   "tray_show_all": true,
+  "tray_hide_new": false,
   "show_notifications": true,
   "show_volume": true,
   "show_network": true,
@@ -62,6 +63,7 @@
     "slack.exe|0",
     "7820ae73-23e3-4229-82c1-e41cb67d5b9c"
   ],
+  "tray_known": [],
   "app_order": [],
   "tray_order": [
     "slack.exe|0"

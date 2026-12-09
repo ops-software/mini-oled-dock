@@ -285,6 +285,8 @@
 "settings_pages.forget_history" = "Forget history"
 "settings_pages.games_keep_their_keys_exclusive" = "Games keep their keys; exclusive full screen always passes"
 "settings_pages.hide_delay" = "Hide delay"
+"settings_pages.hide_new_icons" = "Hide new icons"
+"settings_pages.hide_new_icons_help" = "An icon that appears for the first time stays out of the bar"
 "settings_pages.history" = "History"
 "settings_pages.icon" = "Icon"
 "settings_pages.icon_name" = "Icon + name"

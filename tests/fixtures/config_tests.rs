@@ -148,7 +148,7 @@ fn known_and_legacy_keys_are_never_extra() {
     assert!(parse("{\"bar_size\":\"large\"}").unwrap().extra.is_empty());
     assert!(Config::default().extra.is_empty());
     // No unknown key: not one byte of the file changes.
-    assert!(render(&Config::default()).ends_with("  \"show_keyboard_layout\": false\n}\n"));
+    assert!(render(&Config::default()).ends_with("  \"tray_known\": []\n}\n"));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn rendered_keys_are_known_and_never_extra() {
 // ------------------------------------------------------------------ W5c: one declaration, the same file
 
 /// The fields of `Config` in the order 1.6 declared them: serde writes them in this order, so every snapshot does.
-const DECLARED: [&str; 62] = [
+const DECLARED: [&str; 64] = [
     "language",
     "position",
     "monitor",
@@ -204,6 +204,7 @@ const DECLARED: [&str; 62] = [
     "show_volume_percent",
     "show_tray",
     "tray_show_all",
+    "tray_hide_new",
     "show_notifications",
     "show_volume",
     "show_network",
@@ -229,6 +230,7 @@ const DECLARED: [&str; 62] = [
     "date_format",
     "tray_hidden_guids",
     "tray_hidden",
+    "tray_known",
     "app_order",
     "tray_order",
     "modules_order",
@@ -499,6 +501,7 @@ fn random_config(r: &mut Rng) -> Config {
         show_volume_percent: r.flip(),
         show_tray: r.flip(),
         tray_show_all: r.flip(),
+        tray_hide_new: r.flip(),
         show_notifications: r.flip(),
         show_volume: r.flip(),
         show_network: r.flip(),
@@ -524,6 +527,7 @@ fn random_config(r: &mut Rng) -> Config {
         date_format: r.text(),
         tray_hidden_guids: r.list(),
         tray_hidden: r.list(),
+        tray_known: r.list(),
         app_order: r.list(),
         tray_order: r.list(),
         modules_order: r.list(),
@@ -1322,7 +1326,16 @@ mod legacy {
 
   // Keyboard layout: the input language of the window in front as two letters (IT, EN), updated when you
   // switch layout (Win+Space, Alt+Shift). Hover for the full name of the layout.
-  "show_keyboard_layout": {show_kbd}{extra}
+  "show_keyboard_layout": {show_kbd},
+
+  // true = a tray icon that appears for the first time starts in the tray popup, not in the bar: its key is
+  // added to "tray_hidden" and you show it with its switch. Icons already seen ("tray_known") keep their place.
+  "tray_hide_new": {tray_hide_new},
+
+  // Tray icons the dock has already seen while "tray_hide_new" is on (same keys as "tray_hidden").
+  // Managed by the dock: an icon not listed here is new. Empty it to have every icon you see next taken
+  // as already seen during the first 30 seconds after the dock starts.
+  "tray_known": {tray_known}{extra}
 }}
 "#,
             monitor = js(&c.monitor),
@@ -1364,6 +1377,8 @@ mod legacy {
             show_clock = c.show_clock,
             show_desk = c.show_desktop_button,
             show_kbd = c.show_keyboard_layout,
+            tray_hide_new = c.tray_hide_new,
+            tray_known = js_block(&c.tray_known),
             show_start = c.show_start_button,
             tray_hidden = js_block(&c.tray_hidden),
             tray_order = js_block(&c.tray_order),

@@ -1122,6 +1122,13 @@ fn run_effect(e: Effect) {
                 w.refresh();
             });
         }
+        Effect::TrayHideNew(on) => {
+            crate::tray_host::set_hide_new(on);
+            with_win(|w| {
+                w.tray = crate::popup_tray::customize_rows();
+                w.refresh();
+            });
+        }
         Effect::TrustElevated(on) => {
             match crate::tray_host::set_trust_elevated_tray_icons(on) {
                 Ok(()) => log!("settings: tray icons of elevated apps {}", if on { "allowed" } else { "blocked" }),
