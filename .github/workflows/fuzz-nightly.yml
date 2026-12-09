@@ -36,7 +36,10 @@ jobs:
 
   # Coverage-guided fuzz of the tasks-admin frames (P1-tasks-engine TA1b): one cargo-fuzz target per frame type in
   # crates/oled-trust/fuzz (its own workspace and lock), seeded from fuzz/corpus. 10 minutes per target every night;
-  # T9's release gate dispatches this workflow with fuzz_minutes = 60. No sanitizer: oled-trust forbids unsafe code.
+  # T9's release gate dispatches this workflow with fuzz_minutes = 60. Built with cargo-fuzz's default sanitizer
+  # (address), even though oled-trust forbids unsafe code: on x86_64-pc-windows-msvc the __start___sancov_* /
+  # __stop___sancov_* section bounds the coverage instrumentation links against are defined only by the ASan runtime,
+  # so `-s none` fails to link (LNK2001). The ASan runtime is a DLL of the MSVC toolset, put on PATH by the step below.
   # A toolchain or cargo-fuzz bump is a one-line change of the env below.
   # On Windows a panic aborts through a fast fail that libFuzzer cannot catch, so it writes no crash file: the failing
   # input is in the job log (every harness assertion prints it in hex), not in the artifacts.
@@ -58,13 +61,23 @@ jobs:
       - name: cargo-fuzz
         run: cargo +${{ env.FUZZ_TOOLCHAIN }} install cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }} --locked
 
+      - name: ASan runtime on PATH
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dll = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll" |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $dll) { throw "clang_rt.asan_dynamic-x86_64.dll not found under $vs" }
+          Write-Output "ASan runtime: $($dll.FullName)"
+          $dll.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       - name: Fuzz admin_request and admin_reply
         shell: pwsh
         working-directory: crates/oled-trust
         run: |
           $seconds = [int]$env:FUZZ_MINUTES * 60
           foreach ($target in 'admin_request', 'admin_reply') {
-            cargo "+$env:FUZZ_TOOLCHAIN" fuzz run $target -s none "fuzz/corpus/$target" -- "-max_total_time=$seconds" -rss_limit_mb=512
+            cargo "+$env:FUZZ_TOOLCHAIN" fuzz run $target "fuzz/corpus/$target" -- "-max_total_time=$seconds" -rss_limit_mb=512
             if ($LASTEXITCODE -ne 0) { throw "cargo fuzz run $target failed ($LASTEXITCODE)" }
           }
 
