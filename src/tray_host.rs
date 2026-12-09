@@ -1367,8 +1367,13 @@ pub fn set_hide_new(on: bool) {
 /// After a `NIM_ADD` (on its `tray-name` thread, after the key migration): with `tray_hide_new` on, the icons not seen
 /// before go out of the bar, but for the seed window (`seed_now`).
 fn learn_new_icons() {
+    // The config is read under the window's lock: a `NIM_ADD` racing a Settings switch then sees the config and the
+    // window as `set_hide_new` left them both, not the old config against the new window.
+    let mut w = seed_window();
     let cfg = crate::config::get();
-    let Some(seed) = seed_now(&mut seed_window(), cfg.tray_hide_new, cfg.tray_known.is_empty(), Instant::now()) else {
+    let seed = seed_now(&mut w, cfg.tray_hide_new, cfg.tray_known.is_empty(), Instant::now());
+    drop(w);
+    let Some(seed) = seed else {
         return;
     };
     let keys = hostable_keys(&cfg);
