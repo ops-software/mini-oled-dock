@@ -572,7 +572,8 @@ pub(crate) fn shell_hook_msg() -> u32 {
 ///  * `WM_DOCK_APPS_DIRTY` (starts the debounce), `WM_DOCK_SHELL_READY` (`shell_thread::drain_events`),
 ///    `WM_DOCK_VOLUME` (`audio::decode_volume_msg`);
 ///  * mouse (see the module doc), `WM_MOUSEACTIVATE` (-> `MA_NOACTIVATE`), `WM_DPICHANGED`,
-///    `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` (with "intl" -> `clock::invalidate_formats`).
+///    `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` (with "intl" -> `clock::invalidate_formats`; with `SPI_SETWORKAREA`
+///    -> geometry and strip again, `on_work_area_change`).
 pub fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if msg != 0 && msg == SHELLHOOK_MSG.load(Relaxed) {
         on_shell_hook(h, wp.0, lp.0);
@@ -776,7 +777,7 @@ pub fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESU
             Some(LRESULT(0))
         }
         WM_SETTINGCHANGE => {
-            on_setting_change(lp);
+            on_setting_change(wp, lp);
             None // DefWindowProc may do its own thing
         }
         windows::Win32::UI::WindowsAndMessaging::WM_INPUT => {
@@ -2047,8 +2048,14 @@ fn apply_dpi(mon: u32) {
     }
 }
 
-/// `WM_SETTINGCHANGE` with "intl": the date/time formats changed.
-fn on_setting_change(lp: LPARAM) {
+/// `wParam` of `WM_SETTINGCHANGE` when the work area changed (`SPI_SETWORKAREA`).
+const SPI_SETWORKAREA: usize = 0x002F;
+
+/// `WM_SETTINGCHANGE`: with `SPI_SETWORKAREA` the work area changed; with "intl" the date/time formats changed.
+fn on_setting_change(wp: WPARAM, lp: LPARAM) {
+    if wp.0 == SPI_SETWORKAREA {
+        on_work_area_change();
+    }
     if lp.0 == 0 {
         return;
     }
@@ -2059,6 +2066,16 @@ fn on_setting_change(lp: LPARAM) {
         crate::clock::invalidate_formats();
         redraw_if_visible();
     }
+}
+
+/// The work area changed without a display change: another bar (the taskbar at the top, its auto-hide turned on or
+/// off, a toolbar) took or freed a strip. The bar's position is anchored to the work area (`geom_from`), so it is
+/// computed again, as for a display change; otherwise a bar placed while Explorer still held the taskbar's strip (the
+/// taskbar hidden at startup) would stay that far from the edge. The dock's own strip does not move it
+/// (`appbar::unreserved_work`), so its own reservation does not loop back here with a new position.
+fn on_work_area_change() {
+    apply_dpi(dock_dpi());
+    appbar_sync("work area change", false);
 }
 
 // ------------------------------------------------------------ hover plate
@@ -5834,11 +5851,27 @@ mod tests {
     #[test]
     fn the_strip_follows_every_geometry_change() {
         let code = code_before_tests();
+        let f = code.find("fn on_work_area_change(").expect("the work area handler exists");
+        let body = code.get(f..).and_then(|t| t.find("\n}\n").map(|e| &t[..e])).expect("the handler ends");
+        assert!(body.contains("apply_dpi(") && body.contains("appbar_sync("), "{body}");
+        let code = code_before_tests();
         for arm in ["WM_DPICHANGED => {", "WM_DISPLAYCHANGE => {"] {
             let at = code.find(arm).expect(arm);
             let end = code.get(at..).and_then(|t| t.find("Some(LRESULT(0))")).expect("the arm ends") + at;
             assert!(code[at..end].contains("appbar_sync("), "{arm}: {}", &code[at..end]);
         }
+    }
+
+    /// A change of the work area (the taskbar at the top freeing its strip, e.g. once hidden at startup) moves the bar
+    /// again: `WM_SETTINGCHANGE` with `SPI_SETWORKAREA` reaches `on_work_area_change`.
+    #[test]
+    fn the_bar_follows_the_work_area() {
+        assert_eq!(SPI_SETWORKAREA, 0x002F);
+        let code = code_before_tests();
+        assert!(code.contains("on_setting_change(wp, lp);"));
+        let f = code.find("fn on_setting_change(").expect("the handler exists");
+        let body = code.get(f..).and_then(|t| t.find("\n}\n").map(|e| &t[..e])).expect("the handler ends");
+        assert!(body.contains("if wp.0 == SPI_SETWORKAREA {\n        on_work_area_change();"), "{body}");
     }
 
     /// The strip's option counts only while auto-hide is off (`appbar::wanted`).
